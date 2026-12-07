@@ -4,8 +4,8 @@
 // applyPlanningPrepEdits() writes those edits onto the generated VLAN / appliance / VIP / host rows. Both fill a
 // report { applied:[{path,target,value}], skipped:[{path,reason}] } shown after the import.
 
-import { DEFAULT_PROJECT, DEFAULT_MGMT } from './data.js?v=1.32.0';
-import { defaultWorkloadDomain } from './reference.js?v=1.32.0';
+import { DEFAULT_PROJECT, DEFAULT_MGMT } from './data.js?v=1.33.0';
+import { defaultWorkloadDomain } from './reference.js?v=1.33.0';
 
 export const SCALE_VSAN_STRETCHED='Stretched cluster — vSAN stretched (2 AZ + witness)';
 export const SCALE_VMSC='Stretched cluster — vMSC (stretch all L2, VMFS-FC / NFSv3)';
@@ -90,7 +90,7 @@ export function planningPrepToState(d){
   // ── Project ──
   const ver=get('vcfVersion')||str(d.globalSettings?.vcfVersion||'');
   if(ver){
-    const v=/^9\.1\.1/.test(ver)?'9.1.1':/^9\.1/.test(ver)?'9.1':/^9\.0/.test(ver)?'9.0':'';
+    const v=/^9\.1\.2/.test(ver)?'9.1.2':/^9\.1\.1/.test(ver)?'9.1.1':/^9\.1/.test(ver)?'9.1':/^9\.0/.test(ver)?'9.0':'';
     if(v){project.vcfVersion=v;ok('form.vcfVersion','project.vcfVersion',v);} else skip('form.vcfVersion',`version ${ver} unknown`);
   }
   if(/vSphere Foundation/i.test(get('deploymentType'))) skip('form.deploymentType','VMware vSphere Foundation has no Network Planner scenario — planned as VCF');

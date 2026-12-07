@@ -43,8 +43,8 @@ test('WLD stretched defaults 2+2 → 4 hosts', ()=>{
   const w={...C.defaultWorkloadDomain(1),topologyMode:'stretched',storageType:'vmfs'};
   assert.equal(build({},{},[w]).sum[1].hostCount,4);
 });
-test('9.1.1 behaves like 9.1 for version-gated rules', ()=>{
-  for(const ver of ['9.1','9.1.1']){
+test('9.1.1 / 9.1.2 behave like 9.1 for version-gated rules', ()=>{
+  for(const ver of ['9.1','9.1.1','9.1.2']){
     const r=build({},{vcfVersion:ver});
     assert.ok(r.val.some(m=>m.message===t('val.auto_block_info')),ver);
     assert.ok(!r.val.some(m=>m.message===t('val.ops_no_collectors')),ver);
@@ -52,6 +52,13 @@ test('9.1.1 behaves like 9.1 for version-gated rules', ()=>{
     assert.ok(!r.vips.some(v=>v.vipName==='Fleet VIP'),ver);
   }
   assert.ok(build({},{vcfVersion:'9.0'}).vips.some(v=>v.vipName==='Fleet VIP'));
+});
+test('version predicates: isVcf91Plus accepts any 9.1.x, isVcf911Plus = 9.1.1 and later', ()=>{
+  for(const v of ['9.1','9.1.1','9.1.2','9.1.3']) assert.equal(C.isVcf91Plus(v),true,v);
+  for(const v of ['9.0','','9.10',undefined]) assert.equal(C.isVcf91Plus(v),false,String(v));
+  for(const v of ['9.1.1','9.1.2','9.1.10']) assert.equal(C.isVcf911Plus(v),true,v);
+  for(const v of ['9.0','9.1','9.1.0','',undefined]) assert.equal(C.isVcf911Plus(v),false,String(v));
+  assert.equal(C.DEFAULT_PROJECT.vcfVersion,'9.1.2');
 });
 test('expandHostIP', ()=>{
   const e=C.expandHostIP;
