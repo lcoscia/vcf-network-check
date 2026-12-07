@@ -12,11 +12,17 @@ export const GATEWAY_SPARE = 2;
 export const EXPORT_SCHEMA=1;
 export function exportMeta(version){ return {tool:'VCF Network Planner',version,schema:EXPORT_SCHEMA}; }
 
-export const DEFAULT_PROJECT={projectName:'',customerName:'',scenario:'vcf-standard',deploymentType:'greenfield',workloadDomainCount:1,subnetBufferEnabled:true,subnetBufferPercent:20,fqdnSuffix:'',fqdnPrefix:'',siteCode:'',instanceName:'',parentDomain:'',dnsServers:[],ntpServers:[],vcfVersion:'9.1.1'};
+export const DEFAULT_PROJECT={projectName:'',customerName:'',scenario:'vcf-standard',deploymentType:'greenfield',workloadDomainCount:1,subnetBufferEnabled:true,subnetBufferPercent:20,fqdnSuffix:'',fqdnPrefix:'',siteCode:'',instanceName:'',parentDomain:'',dnsServers:[],ntpServers:[],vcfVersion:'9.1.2'};
 
-// 9.1.1 is a maintenance BoM release (supportability fixes) on the same VCF Management
-// Services architecture as 9.1 — every 9.1-branch IP/FQDN rule in this engine applies to it too.
-export function isVcf91Plus(vcfVersion){ return vcfVersion === '9.1' || vcfVersion === '9.1.1'; }
+// 9.1.1 and 9.1.2 are maintenance releases (BoM / supportability fixes) on the same VCF Management
+// Services architecture as 9.1 — every 9.1-branch IP/FQDN rule in this engine applies to any 9.1.x.
+export function isVcf91Plus(vcfVersion){ return /^9\.1(\.|$)/.test(String(vcfVersion||'')); }
+// 9.1.1+ (9.1.1, 9.1.2…): import of a vCenter defaults to a VLAN-backed VPC without TEPs (no overlay on the ESX
+// management vmk), 2 hosts/AZ minimum for an imported stretched vSAN, no allow-all DFW rule on import.
+export function isVcf911Plus(vcfVersion){
+  const m=/^9\.1\.(\d+)/.exec(String(vcfVersion||''));
+  return !!m && Number(m[1])>=1;
+}
 
 // VCF 9.1+ renames "VCF Operations for Logs" to "Log Management" (a VCF services runtime service, no appliance).
 // Field feedback (v1.30.0): every component label must follow the selected version. short = compact 9.0 form.
@@ -69,7 +75,7 @@ export function wldHasOwnNsxManager(d){
   return !isImportWld(d) || d.importNsx !== 'shared';
 }
 export function wldNsxManagerExisting(d){ return isImportWld(d) && d.importNsx === 'existing'; }
-// Host TEP VMkernels: always for a deployed WLD with NSX; for an import only with dedicated TEPs — 9.1.1 imports as a
+// Host TEP VMkernels: always for a deployed WLD with NSX; for an import only with dedicated TEPs — 9.1.1+ imports as a
 // VLAN-backed VPC with no TEP ('no-tep'), 9.0/9.1.0 can run the overlay on the ESX management vmk ('mgmt-vmk').
 export function wldHasHostTep(d){ return !!d.nsxEnabled && (!isImportWld(d) || d.importOverlay === 'dedicated-tep'); }
 // Network the WLD vCenter / NSX Managers sit on: the Management VM Network, or — for an imported vCenter that runs on its

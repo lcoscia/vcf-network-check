@@ -775,7 +775,8 @@
             <select class="select" x-model="project.vcfVersion">
               <option value="9.0">VCF 9.0</option>
               <option value="9.1">VCF 9.1</option>
-              <option value="9.1.1">VCF 9.1.1 (Recommended)</option>
+              <option value="9.1.1">VCF 9.1.1</option>
+              <option value="9.1.2">VCF 9.1.2 (Recommended)</option>
             </select>
             <span class="field-note" x-show="is91()">VCF Management Services — 5 FQDNs + /28 runtime block</span>
             <span class="field-note" x-show="!is91()">Fleet Appliance — 1 FQDN</span>
@@ -1458,7 +1459,7 @@
                   <select class="select" x-model="workloadDomains[wi].importOverlay">
                     <option value="no-tep" x-text="t('wld.import.ov.no-tep')"></option>
                     <option value="dedicated-tep" x-text="t('wld.import.ov.dedicated-tep')"></option>
-                    <option value="mgmt-vmk" x-text="t('wld.import.ov.mgmt-vmk')" :disabled="project.vcfVersion==='9.1.1'"></option>
+                    <option value="mgmt-vmk" x-text="t('wld.import.ov.mgmt-vmk')" :disabled="is911Plus()"></option>
                   </select>
                 </div>
                 <div class="field" x-show="workloadDomains[wi].importNsx==='existing'" style="justify-content:flex-end">
@@ -2230,6 +2231,11 @@
             </tr></thead>
             <tbody>
               <tr style="border-bottom:1px solid var(--gray-border);">
+                <td style="padding:8px 10px;"><span style="font-family:monospace;font-weight:700;color:var(--blue-accent);">v1.33.0</span></td>
+                <td style="padding:8px 10px;color:var(--text-muted);">Dec 2026</td>
+                <td style="padding:8px 10px;color:var(--text-muted);" x-html="t('ver.1330')"></td>
+              </tr>
+              <tr style="border-bottom:1px solid var(--gray-border);">
                 <td style="padding:8px 10px;"><span style="font-family:monospace;font-weight:700;color:var(--blue-accent);">v1.32.0</span></td>
                 <td style="padding:8px 10px;color:var(--text-muted);">Oct 2026</td>
                 <td style="padding:8px 10px;color:var(--text-muted);" x-html="t('ver.1320')"></td>
@@ -2487,7 +2493,7 @@
      ENGINES + APP LOGIC
      ═══════════════════════════════════════════════════════════════ -->
 <script type="module">
-import * as Core from './core/index.js?v=1.32.0';
+import * as Core from './core/index.js?v=1.33.0';
 
 document.addEventListener('alpine:init', () => {
   Alpine.data('vcfApp', () => vcfApp());
@@ -2530,7 +2536,7 @@ function vcfApp(){
     },
 
     // App state
-    appVersion:'1.32.0',
+    appVersion:'1.33.0',
     activeTab:'overview',
     get tabs() {
       return [
@@ -2549,9 +2555,12 @@ function vcfApp(){
       ];
     },
 
-    // true for any 9.1.x release (9.1, 9.1.1…) — 9.1.1 is a maintenance BoM update with the
-    // same VCF Management Services architecture as 9.1, so it shares all 9.1 UI/logic branches.
+    // true for any 9.1.x release (9.1, 9.1.1, 9.1.2…) — 9.1.1 / 9.1.2 are maintenance releases with the
+    // same VCF Management Services architecture as 9.1, so they share all 9.1 UI/logic branches
+    // (same answer as Core.isVcf91Plus for every selectable version).
     is91(){ return this.project.vcfVersion !== '9.0'; },
+    // 9.1.1+ (9.1.1, 9.1.2…): no "overlay on ESX management vmk" option for an imported vCenter.
+    is911Plus(){ return Core.isVcf911Plus(this.project.vcfVersion); },
 
     project:JSON.parse(JSON.stringify(Core.DEFAULT_PROJECT)),
     managementDomain:JSON.parse(JSON.stringify(Core.DEFAULT_MGMT)),

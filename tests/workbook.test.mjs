@@ -137,6 +137,14 @@ test('P&P JSON import → Network Planner state + rows', ()=>{
   assert.ok(sk.includes('bgpAsn')); assert.ok(!sk.includes('secret')); assert.ok(!JSON.stringify(r.report.applied).includes('secret'));
 });
 
+test('P&P import: VCF version mapping (9.1.2.x → 9.1.2, not 9.1)', ()=>{
+  const map=ver=>{const d=clone(PP); d.form.vcfVersion=ver; d.globalSettings.vcfVersion=ver; return C.planningPrepToState(d).project.vcfVersion;};
+  assert.equal(map('9.1.2.0'),'9.1.2');
+  assert.equal(map('9.1.1.0'),'9.1.1');
+  assert.equal(map('9.1.0.0'),'9.1');
+  assert.equal(map('9.0.1.0'),'9.0');
+});
+
 test('P&P import: vMSC topology, storage and AZ2 rows', ()=>{
   const d=clone(PP); d.form.deploymentScale=C.SCALE_VMSC; d.form.vsanStretchInclude='Exclude'; d.form.principalStorage='NFSv3';
   const r=C.planningPrepToState(d);

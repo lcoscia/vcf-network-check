@@ -1,6 +1,6 @@
 // Pure appliance/component domain logic: builds management/workload appliance inventories.
 
-import { isVcf91Plus, hasVsanWitness, isImportWld, wldHasOwnNsxManager, wldNsxManagerExisting, wldInfraVlan } from './data.js?v=1.32.0';
+import { isVcf91Plus, hasVsanWitness, isImportWld, wldHasOwnNsxManager, wldNsxManagerExisting, wldInfraVlan } from './data.js?v=1.33.0';
 
 // ── APPLIANCE ENGINE ────────────────────────────────────────────
 let _appId=0;

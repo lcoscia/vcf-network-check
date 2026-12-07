@@ -1,4 +1,4 @@
-# VCF 9.1 Network Planner — v1.32.0
+# VCF 9.1 Network Planner — v1.33.0
 
 Single-page network design tool for VMware Cloud Foundation 9 pre-deployment planning. No login required — open `index.html` (served via a static HTTP server, see [Usage](#usage)) in a browser.
 
@@ -7,7 +7,7 @@ Single-page network design tool for VMware Cloud Foundation 9 pre-deployment pla
 ## Features
 
 ### Planning tabs
-- **Overview** — global config, VCF version selector (9.0 / 9.1 / 9.1.1), FQDN suffix/prefix, domain summary cards
+- **Overview** — global config, VCF version selector (9.0 / 9.1 / 9.1.1 / 9.1.2), FQDN suffix/prefix, domain summary cards
 - **Management Domain** — hosts, NSX, storage type, topology mode, VCF Management Services network model
 - **Platform Services** — VCF Operations, Log Management, Networks, Automation, Identity Broker
 - **Workload Domains** — per-domain config with storage type, NSX, VKS, domain roles
@@ -18,9 +18,9 @@ Single-page network design tool for VMware Cloud Foundation 9 pre-deployment pla
 - **Export / Import** — Excel workbook (5 sheets) + JSON save/restore
 - **VCF Components** — clickable card grid grouped by domain (Management + each Workload Domain); click a component (SDDC Manager, vCenter, NSX Manager/Edge, ESXi, VCF Operations/Automation, Avi, VKS, **SSP**, **License Hub**…) to see its scope, IPs/unit, FQDNs/unit, and the totals computed dynamically from the current project configuration
 
-### VCF 9.0 / 9.1 / 9.1.1 support
+### VCF 9.0 / 9.1 / 9.1.1 / 9.1.2 support
 
-VCF 9.1.1 is a maintenance release (updated Bill of Materials, supportability fixes — GA September 3, 2026) on the same VCF Management Services architecture as 9.1: selecting it in the version dropdown reuses every 9.1 IP/FQDN/VLAN rule below, with no separate calculation branch. It is the default/recommended selection for new projects; 9.1 and 9.0 remain selectable for existing/legacy deployments.
+VCF 9.1.1 (updated Bill of Materials, supportability fixes — GA September 3, 2026) and VCF 9.1.2 (supportability — GA November 24, 2026) are maintenance releases on the same VCF Management Services architecture as 9.1: selecting either in the version dropdown reuses every 9.1 IP/FQDN/VLAN rule below, with no separate calculation branch (`isVcf91Plus` accepts any 9.1.x). The vCenter-import rules introduced by 9.1.1 (no overlay on the ESX management vmk, 2 hosts/AZ for stretched vSAN, no allow-all DFW rule) apply to 9.1.1 and later (`isVcf911Plus`). The Broadcom P&P workbook v1.9.1.200 covers 9.1.1 and 9.1.2 with the same VLAN/FQDN conventions. 9.1.2 is the default/recommended selection for new projects; 9.1.1, 9.1 and 9.0 remain selectable for existing/legacy deployments.
 
 #### VCF 9.1
 - **VCF Management Services** — 4 mandatory Day-0 FQDNs (Fleet, Instance, VCF Services Runtime, Identity Broker) + Services Runtime IP block /28 min (12 IPs) – /27 max (30 IPs); Identity Broker's IP is allocated from this block (not additional). License Server is a separate component (1 FQDN, IP in the Management VM Network, outside the Services Runtime block)
@@ -139,6 +139,7 @@ The suite runs on every push and pull request (GitHub Actions, `.github/workflow
 
 | Version | Date | Notes |
 |---|---|---|
+| v1.33.0 | Dec 2026 | Added VCF 9.1.2 (maintenance release, GA November 24, 2026) as a selectable version — now the default recommended version; the engine treats any 9.1.x as 9.1 (`isVcf91Plus`, previously an unknown 9.1.x fell back to the 9.0 rules) and the 9.1.1 vCenter-import rules as 9.1.1+ (`isVcf911Plus`); P&P import maps 9.1.2.x to 9.1.2 (was 9.1). Broadcom P&P workbook v1.9.1.200 (9.1.1 / 9.1.2): same VLAN / FQDN conventions, no row changes. |
 | v1.32.0 | Oct 2026 | "Import" Workload Domain (VCF Operations › Import a vCenter): Deploy / Import selector per WLD; existing vCenter, hosts and VMkernel networks documented and flagged `existing` (kept in duplicate / overlap checks); only NSX Manager deployed (new / existing / shared, 1 or 3 nodes + VIP); overlay without TEP (9.1.1 default), dedicated TEPs or on vmk0; Broadcom prerequisite checklist + import validations (TechDocs 9.1, KB 427706 / 408239 / 438505 / 445210); max 24 VI WLDs (`core/data.js` `isImportWld`). |
 | v1.31.0 | Oct 2026 | Broadcom P&P 9.1 workbook FQDN convention (site code / instance / parent domain, `sfo-m01-vc01`, `sfo-vcf01`, `flt-*` fleet FQDNs in the parent zone, `sfo0<az>-m01-r01-esxNN` hosts restarting at 01 in AZ2; proposals only, legacy prefix projects migrated softly — `core/fqdn.js`); DNS / NTP server fields; JSON export `meta` block + frozen row names for the VCF Planning & Preparation importer; import of a P&P JSON with applied / ignored report (`core/pp-import.js`). |
 | v1.30.0 | Oct 2026 | Field feedback: Management Services IP ranges feed the hosting VLAN Design range (empty/auto-filled only, never overwrites manual input); "Log Management" label in 9.1/9.1.x; Validation: precautionary messages flagged "FYI — nothing to fix" with a legend, vSAN stretched reminder reworded; host numbers re-expanded when a CIDR is entered. |

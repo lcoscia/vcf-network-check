@@ -76,6 +76,22 @@ test('import validation: checklist, single-node NSX with vCenter 8.x, 9.1.1 mgmt
   assert.ok(build(many).val.some(m=>m.severity==='blocker'&&/at most 24/.test(m.message)));
 });
 
+test('import validation: 9.1.1 rules apply to 9.1.1+ (9.1.2), not to 9.1 / 9.0', ()=>{
+  const vmk=v=>build([imp({importOverlay:'mgmt-vmk'})],{vcfVersion:v}).val.some(m=>m.severity==='blocker'&&/overlay on ESX management VMkernel/.test(m.message));
+  const az22=v=>build([imp({topologyMode:'vsan-stretched',az1HostCount:2,az2HostCount:2})],{vcfVersion:v}).val.some(m=>m.severity==='blocker'&&/stretched vSAN cluster needs at least/.test(m.message));
+  const dfw=v=>build([imp()],{vcfVersion:v}).val.some(m=>/allow-all Distributed Firewall/.test(m.message));
+  for(const v of ['9.1.1','9.1.2']){
+    assert.equal(vmk(v),true,`${v} mgmt-vmk blocked`);
+    assert.equal(az22(v),false,`${v} 2 hosts/AZ accepted`);
+    assert.equal(dfw(v),false,`${v} no DFW allow-all note`);
+  }
+  for(const v of ['9.0','9.1']){
+    assert.equal(vmk(v),false,`${v} mgmt-vmk allowed`);
+    assert.equal(az22(v),true,`${v} 3 hosts/AZ required`);
+    assert.equal(dfw(v),true,`${v} DFW allow-all note`);
+  }
+});
+
 test('import validation: greenfield-only rules skipped (min 3 hosts, TEP < 2 without TEP)', ()=>{
   const r=build([imp({hostCount:2,tepInterfacesPerHost:1})]);
   assert.ok(!r.val.some(m=>/Min 3 recommended/.test(m.message)));

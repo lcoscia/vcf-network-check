@@ -1,8 +1,8 @@
 // Pure validation engine: runs design-rule checks across project/domain/VLAN state and returns structured messages.
 
-import { ipInCidr, rangeSize, ipToInt, ipInRange, rangesOverlap, parseCidr, cidrsOverlap, gatewayIP } from './iprange.js?v=1.32.0';
-import { buildMgmtServicesPlan, SVC_RUNTIME_MIN_IPS } from './mgmtservices.js?v=1.32.0';
-import { isVcf91Plus, isStretchedTopology, hasVsanWitness, effectiveHostCount, logsLabel, isImportWld, IMPORT_CHECKLIST, MAX_VI_WLDS } from './data.js?v=1.32.0';
+import { ipInCidr, rangeSize, ipToInt, ipInRange, rangesOverlap, parseCidr, cidrsOverlap, gatewayIP } from './iprange.js?v=1.33.0';
+import { buildMgmtServicesPlan, SVC_RUNTIME_MIN_IPS } from './mgmtservices.js?v=1.33.0';
+import { isVcf91Plus, isVcf911Plus, isStretchedTopology, hasVsanWitness, effectiveHostCount, logsLabel, isImportWld, IMPORT_CHECKLIST, MAX_VI_WLDS } from './data.js?v=1.33.0';
 
 // ── VALIDATION ENGINE ────────────────────────────────────────────
 let _valId=0;
@@ -90,11 +90,11 @@ function importWldChecks(msgs,d,wld,project,mgmt,t){
     if(!ck[c.key]) msgs.push(mkMsg(c.sev,'bring-up',d,`"${d}" (import): ${t(`val.imp.${c.key}`)}`,`${t('val.imp.chk_res')} (${c.src})`,ref));
   });
   const vc8=wld.importVcVersion==='8.0u3';
-  const v911=project.vcfVersion==='9.1.1';
+  const v911=isVcf911Plus(project.vcfVersion);
   if(wld.importNsx==='new'&&vc8&&wld.nsxManagerMode!=='clustered') msgs.push(mkMsg('blocker','nsx',d,`"${d}" (import): a single-node NSX Manager requires vCenter 9.0 or later — vCenter 8.x always gets a 3-node NSX Management Cluster.`,'Select the NSX Management Cluster (3 nodes).',ref));
   if(wld.importNsx==='new'&&vc8&&isVcf91Plus(project.vcfVersion)) msgs.push(mkMsg('warning','nsx',d,`"${d}" (import): NSX 9.1 is not compatible with vCenter 8.0 U3 — the import precheck fails when a new NSX 9.1 is deployed (KB 445210).`,'Upgrade the vCenter to 9.x before the import, or import into a fleet whose NSX bundle matches vCenter 8.x.',ref));
   if(wld.importNsx==='shared'&&project.vcfVersion==='9.0') msgs.push(mkMsg('blocker','nsx',d,`"${d}" (import): VCF 9.0 cannot share the Management Domain NSX Manager with an imported vCenter (KB 438505).`,'Create a new NSX Manager instance, or target VCF 9.1.',ref));
-  if(wld.importOverlay==='mgmt-vmk'&&v911) msgs.push(mkMsg('blocker','nsx',d,`"${d}" (import): VCF 9.1.1 removed the "overlay on ESX management VMkernel" option — imports default to a VLAN-backed VPC without TEPs.`,'Choose "No TEP" or "Dedicated TEPs (API)".',ref));
+  if(wld.importOverlay==='mgmt-vmk'&&v911) msgs.push(mkMsg('blocker','nsx',d,`"${d}" (import): VCF 9.1.1+ no longer offers the "overlay on ESX management VMkernel" option — imports default to a VLAN-backed VPC without TEPs.`,'Choose "No TEP" or "Dedicated TEPs (API)".',ref));
   if(isStretchedTopology(wld.topologyMode)){
     const min=v911?2:3, az1=Number(wld.az1HostCount)||0, az2=Number(wld.az2HostCount)||0;
     if(hasVsanWitness(wld.topologyMode)&&(az1<min||az2<min)) msgs.push(mkMsg('blocker','bring-up',d,`"${d}" (import): a stretched vSAN cluster needs at least ${min} hosts per AZ to be imported.`,`Set ${min}+ hosts in AZ1 and AZ2.`,ref));
@@ -102,7 +102,7 @@ function importWldChecks(msgs,d,wld,project,mgmt,t){
   if(effectiveHostCount(wld)<2) msgs.push(mkMsg('warning','bring-up',d,`"${d}" (import): the import precheck expects at least one cluster with more than one host.`,'Add a host to the cluster before the import.',ref));
   if(wld.storageType==='vsan-osa') msgs.push(mkNote('bring-up',d,`"${d}" (import): vSAN OSA — deduplication without compression is not supported by the import (both on, both off, or compression only).`,null,ref));
   if(wld.importNsx==='existing'&&wld.edgeRequired&&!wld.importEdgeSync) msgs.push(mkNote('nsx',d,`"${d}" (import): existing NSX Edges stay outside the VCF inventory unless "Edge cluster sync" is selected.`,null,ref));
-  if(project.vcfVersion!=='9.1.1'&&wld.importNsx!=='existing') msgs.push(mkNote('nsx',d,`"${d}" (import): VCF ${project.vcfVersion} activates NSX on every distributed port group with an allow-all Distributed Firewall rule (no longer done in 9.1.1).`,null,ref));
+  if(!v911&&wld.importNsx!=='existing') msgs.push(mkNote('nsx',d,`"${d}" (import): VCF ${project.vcfVersion} activates NSX on every distributed port group with an allow-all Distributed Firewall rule (no longer done from 9.1.1).`,null,ref));
   msgs.push(mkNote('bring-up',d,`"${d}" (import): ${wld.importOverlay==='dedicated-tep'?'dedicated Host TEPs need an MTU of 1600+ (1700 recommended) on the TEP VLAN':'no Host TEP — the existing MTU of 1500 can stay as is'}. Hosts of imported clusters are added/removed in the vSphere Client, not through VCF workflows (new clusters can use VCF workflows).`,null,ref));
 }
 

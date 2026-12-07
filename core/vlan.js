@@ -1,9 +1,9 @@
 // Pure VLAN domain logic: builds management/workload VLAN lists and derives helper lookups.
 
-import { recommendCIDR } from './sizing.js?v=1.32.0';
-import { isVcf91Plus, isStretchedTopology, hasVsanWitness, effectiveHostCount, azNetworkMode, RECOMMENDED_MTU, isImportWld, wldHasOwnNsxManager, wldNsxManagerExisting, wldHasHostTep, wldInfraVlan } from './data.js?v=1.32.0';
-import { ipToInt, intToIp } from './iprange.js?v=1.32.0';
-import { buildMgmtServicesPlan } from './mgmtservices.js?v=1.32.0';
+import { recommendCIDR } from './sizing.js?v=1.33.0';
+import { isVcf91Plus, isStretchedTopology, hasVsanWitness, effectiveHostCount, azNetworkMode, RECOMMENDED_MTU, isImportWld, wldHasOwnNsxManager, wldNsxManagerExisting, wldHasHostTep, wldInfraVlan } from './data.js?v=1.33.0';
+import { ipToInt, intToIp } from './iprange.js?v=1.33.0';
+import { buildMgmtServicesPlan } from './mgmtservices.js?v=1.33.0';
 
 // ── VLAN ENGINE ─────────────────────────────────────────────────
 let _vlanId=0;
@@ -349,7 +349,7 @@ export function buildWorkloadVLANs(wld, project, t=k=>k) {
 
   if(wld.nsxEnabled){
     if(!wldHasHostTep(wld)){
-      // Imported WLD without dedicated TEPs: no Host TEP VMkernel (9.1.1 VLAN-backed VPC, or overlay on vmk0)
+      // Imported WLD without dedicated TEPs: no Host TEP VMkernel (9.1.1+ VLAN-backed VPC, or overlay on vmk0)
     } else if(perAZ('hostTep')){
       const tepAZ1=wld.az1HostCount*wld.tepInterfacesPerHost, tepAZ2=wld.az2HostCount*wld.tepInterfacesPerHost;
       vlans.push(makeVLAN(domain,'NSX Host TEP — AZ1','nsx-tep','NSX Host TEP pool','Geneve overlay — Availability Zone 1','mandatory',scope,tepAZ1,`${wld.az1HostCount} × ${wld.tepInterfacesPerHost} = ${tepAZ1} IPs (AZ1)${azNote}`,buf,bufPct));
