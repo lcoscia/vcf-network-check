@@ -47,11 +47,11 @@ server.registerTool('update_plan', {
   title:'Change a plan',
   description:'Applies a change to a plan and returns the differences. Send only the changed fields. Workload domains are matched by domainName and added when unknown; arrays (vlans, fixedIPs, supernets, additionalServices…) are replaced as a whole. Subnets, VLAN IDs and IPs already assigned are kept while they still fit.',
   inputSchema:{planId:z.string(), ...needShape, removeWorkloadDomains:z.array(z.string()).optional(), lang,
-    sections:z.array(z.enum(SECTIONS)).optional().describe('Default: summary (with the changes), vlans, reserved, validation')},
+    sections:z.array(z.enum(SECTIONS)).optional().describe('Default: summary (with the changes), import, vlans, reserved, validation')},
   annotations:{readOnlyHint:false, destructiveHint:false, openWorldHint:false},
 }, ({planId, sections, lang, ...patch}) => {
   store(updatePlan(get(planId), patch, {lang}), planId);
-  return reply(planId, sections ?? ['summary','vlans','reserved','validation']);
+  return reply(planId, sections ?? ['summary','import','vlans','reserved','validation']);
 });
 
 server.registerTool('get_plan', {

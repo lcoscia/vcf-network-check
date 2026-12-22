@@ -5,13 +5,13 @@ import test from 'node:test';
 const C = await import(new URL('../core/index.js', import.meta.url));
 const clone=o=>JSON.parse(JSON.stringify(o));
 const t=(k,v)=>C.translate(C.translations,'fr',k,v);
-const ALL_CHECKED=Object.fromEntries(C.IMPORT_CHECKLIST.map(c=>[c.key,true]));
+const ALL_CHECKED=Object.fromEntries(C.IMPORT_CONFIGS.map(c=>[c.key,true]));
 const imp=(patch={})=>({...C.defaultWorkloadDomain(1),deployMode:'import',nsxManagerMode:'clustered',importChecklist:{...ALL_CHECKED},...patch});
 function build(wlds,projPatch={}){
   const project={...C.DEFAULT_PROJECT,...projPatch};
   const mgmt=clone(C.DEFAULT_MGMT);
   const vlans=[...C.buildManagementVLANs(mgmt,project,wlds,t),...wlds.flatMap(w=>C.buildWorkloadVLANs(w,project,t))];
-  const apps=[...C.buildManagementAppliances(mgmt,project,t),...wlds.flatMap(w=>C.buildWorkloadAppliances(w,t))];
+  const apps=[...C.buildManagementAppliances(mgmt,project,t,wlds),...wlds.flatMap(w=>C.buildWorkloadAppliances(w,t,project))];
   const vips=[...C.buildManagementVIPs(mgmt,project),...wlds.flatMap(w=>C.buildWorkloadVIPs(w))];
   const hosts=C.buildHostInventory(mgmt,wlds);
   const val=C.runValidation(project,mgmt,wlds,vlans,t,apps,vips,hosts);
@@ -60,7 +60,7 @@ test('import NSX/vCenter IPs: on WLD ESXi Management when self-hosted, on Manage
   const deploy=build([C.defaultWorkloadDomain(1)]), none=build([]);
   const self=build([imp({importVcLocation:'self'})]), onMgmt=build([imp({importVcLocation:'mgmt'})]);
   assert.equal(mgmtVM(self),mgmtVM(none));
-  assert.equal(mgmtVM(onMgmt),mgmtVM(none)+4);
+  assert.equal(mgmtVM(onMgmt),mgmtVM(none)+1+4); // vCenter + 3 NSX + VIP
   assert.equal(wv(self).find(v=>v.vlanName==='ESXi Management').requiredIPs,3+1+4);
   assert.ok(mgmtVM(deploy)>mgmtVM(none));
 });
@@ -69,7 +69,7 @@ test('import validation: checklist, single-node NSX with vCenter 8.x, 9.1.1 mgmt
   const ok=build([imp()]);
   assert.ok(!ok.val.some(m=>m.severity==='blocker'&&m.domain==='WLD-01'),JSON.stringify(ok.val.filter(m=>m.severity==='blocker')));
   const unchecked=build([imp({importChecklist:{}})]).val.filter(m=>m.domain==='WLD-01'&&m.ref?.key?.startsWith('wld-import:'));
-  assert.ok(unchecked.length>=C.IMPORT_CHECKLIST.length);
+  assert.ok(unchecked.length>=C.importConfigsFor(imp(),'9.1.2').filter(c=>c.mode==='check').length);
   assert.ok(build([imp({importVcVersion:'8.0u3',nsxManagerMode:'standalone'})]).val.some(m=>m.severity==='blocker'&&/single-node NSX/.test(m.message)));
   assert.ok(build([imp({importOverlay:'mgmt-vmk'})],{vcfVersion:'9.1.1'}).val.some(m=>m.severity==='blocker'&&/9\.1\.1/.test(m.message)));
   const many=Array.from({length:25},(_,i)=>({...C.defaultWorkloadDomain(i+1)}));

@@ -1,9 +1,9 @@
 // Pure calculation: derives per-component IP/FQDN totals for the current project configuration
 // from the static COMPONENT_REFERENCE table.
 
-import { COMPONENT_REFERENCE } from './reference.js?v=1.33.0';
-import { isVcf91Plus, effectiveHostCount, logsLabel, wldHasOwnNsxManager } from './data.js?v=1.33.0';
-import { buildMgmtServicesPlan } from './mgmtservices.js?v=1.33.0';
+import { COMPONENT_REFERENCE } from './reference.js?v=1.34.0';
+import { isVcf91Plus, effectiveHostCount, logsLabel, wldHasOwnNsxManager, wldHasEdge, vnaNodeCount, aviControllerCount, needsLicenseHub } from './data.js?v=1.34.0';
+import { buildMgmtServicesPlan } from './mgmtservices.js?v=1.34.0';
 
 const MGMT_DOMAIN_LABEL = 'Management Domain';
 
@@ -61,7 +61,7 @@ const RULES = {
     return { ...sumPerDomain(perDomain), perDomain };
   },
   'nsx-edge'(mgmt, workloadDomains) {
-    const wlds = workloadDomains.filter(w => w.edgeRequired);
+    const wlds = workloadDomains.filter(wldHasEdge);
     const perDomain = [
       ...(mgmt.nsxEdgeDeployed ? [{ domain: MGMT_DOMAIN_LABEL, units: 1, totalIps: mgmt.nsxEdgeNodeCount, totalFqdns: mgmt.nsxEdgeNodeCount }] : []),
       ...wlds.map(w => ({ domain: w.domainName, units: 1, totalIps: w.edgeNodeCount, totalFqdns: w.edgeNodeCount })),
@@ -100,9 +100,17 @@ const RULES = {
     return { units, totalIps: enabled ? ips : 0, totalFqdns: enabled ? 2 : 0 };
   },
   'avi-controller'(mgmt) {
-    const r = ref('avi-controller');
-    const units = mgmt.aviDeployed ? 1 : 0;
-    return { units, totalIps: units * r.ipsPerUnit, totalFqdns: units * r.fqdnsPerUnit };
+    const units = mgmt.aviDeployed ? 1 : 0, n = aviControllerCount(mgmt) + 1;
+    return { units, totalIps: units * n, totalFqdns: units * n, ipsPerUnit: n, fqdnsPerUnit: n };
+  },
+  'vna'(mgmt, workloadDomains, project) {
+    const row = (domain, n) => ({ domain, units: n, totalIps: n, totalFqdns: n });
+    const perDomain = [row(MGMT_DOMAIN_LABEL, vnaNodeCount(mgmt, project?.vcfVersion)), ...workloadDomains.map(w => row(w.domainName, vnaNodeCount(w, project?.vcfVersion)))].filter(d => d.units);
+    return { ...sumPerDomain(perDomain), perDomain };
+  },
+  'hcx-manager'(mgmt, workloadDomains) {
+    const perDomain = [...(mgmt.hcxEnabled ? [MGMT_DOMAIN_LABEL] : []), ...workloadDomains.filter(w => w.hcxEnabled).map(w => w.domainName)].map(domain => ({ domain, units: 1, totalIps: 1, totalFqdns: 1 }));
+    return { ...sumPerDomain(perDomain), perDomain };
   },
   'avi-se'(mgmt, workloadDomains) {
     // Avi Service Engines are deployed per workload domain (own dedicated VIP network/VLAN —
@@ -136,12 +144,10 @@ const RULES = {
     ];
     return { ...sumPerDomain(perDomain), perDomain };
   },
-  'license-hub'(mgmt, workloadDomains) {
-    const r = ref('license-hub');
-    const anySsp = !!mgmt.sspEnabled || workloadDomains.some(w => w.sspEnabled);
-    const anyAvi = !!mgmt.aviDeployed || workloadDomains.some(w => w.aviEnabled);
-    const units = (anySsp || anyAvi) ? 1 : 0;
-    return { units, totalIps: units * r.ipsPerUnit, totalFqdns: units * r.fqdnsPerUnit };
+  'license-hub'(mgmt, workloadDomains, project) {
+    const units = needsLicenseHub(mgmt, workloadDomains) ? 1 : 0;
+    const [ips, fqdns] = isVcf91Plus(project?.vcfVersion) ? [3, 2] : [9, 1];
+    return { units, totalIps: units * ips, totalFqdns: units * fqdns, ipsPerUnit: ips, fqdnsPerUnit: fqdns };
   },
   'cloud-proxy'(mgmt, workloadDomains, project) {
     // 9.1-only, single fixed appliance replacing Remote Collectors (see core/appliances.js:
@@ -184,11 +190,11 @@ const RULES = {
 export function computeComponentRequirements(project, mgmt, workloadDomains) {
   const components = COMPONENT_REFERENCE.map(r => {
     const rule = RULES[r.id];
-    const { units, totalIps, totalFqdns, perDomain } = rule(mgmt, workloadDomains, project);
+    const { units, totalIps, totalFqdns, perDomain, ipsPerUnit = r.ipsPerUnit, fqdnsPerUnit = r.fqdnsPerUnit } = rule(mgmt, workloadDomains, project);
     return {
       // ops-for-logs: "Log Management" in 9.1+ (field feedback v1.30.0)
       id: r.id, label: r.id === 'ops-for-logs' ? logsLabel(project?.vcfVersion) : r.label, scope: r.scope,
-      ipsPerUnit: r.ipsPerUnit, fqdnsPerUnit: r.fqdnsPerUnit,
+      ipsPerUnit, fqdnsPerUnit,
       units, totalIps, totalFqdns,
       present: units > 0,
       notes: r.notes,

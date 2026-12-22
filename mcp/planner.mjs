@@ -48,6 +48,7 @@ const KEY_CHOICES = {
   project:['vcfVersion'],
   management:['hostCount','topologyMode','storageType','nsxManagerMode','nsxEdgeDeployed','fleetPlacement'],
   workload:['hostCount','topologyMode','storageType','nsxManagerMode','edgeRequired','vksEnabled'],
+  import:['hostCount','storageType','importVcVersion','importEsxVersion','importVcLocation','importNsx','importOverlay'],
 };
 
 function buildDomains(need){
@@ -85,14 +86,14 @@ function buildDomains(need){
   defaulted('Project', KEY_CHOICES.project, need.project||{}, project);
   defaulted(MGMT, KEY_CHOICES.management, mgmtUser, mgmt);
   if(!wlds.length) notes.push('No workload domain requested: Management Domain only');
-  wlds.forEach((w,i) => defaulted(w.domainName, KEY_CHOICES.workload, wldUsers[i], w));
+  wlds.forEach((w,i) => defaulted(w.domainName, Core.isImportWld(w) ? KEY_CHOICES.import : KEY_CHOICES.workload, wldUsers[i], w));
   return {project, mgmt, wlds, notes};
 }
 
 function buildRows({project, mgmt, wlds}, t){
   return {
     vlans:[...Core.buildManagementVLANs(mgmt,project,wlds,t), ...wlds.flatMap(w => Core.buildWorkloadVLANs(w,project,t))],
-    appliances:[...Core.buildManagementAppliances(mgmt,project,t), ...wlds.flatMap(w => Core.buildWorkloadAppliances(w,t))],
+    appliances:[...Core.buildManagementAppliances(mgmt,project,t,wlds), ...wlds.flatMap(w => Core.buildWorkloadAppliances(w,t,project))],
     vips:[...Core.buildManagementVIPs(mgmt,project), ...wlds.flatMap(w => Core.buildWorkloadVIPs(w))],
     hosts:Core.buildHostInventory(mgmt,wlds),
   };
@@ -104,6 +105,8 @@ function blockSize(name){
   if(/^ssp-node-pool/.test(name)) return 9;
   if(/^ssp-service-pool/.test(name)) return 5;
   if(/^vks-supervisor/.test(name)) return 5;
+  if(name === 'license-hub-pool-01') return 2; // + license-hub-kafka-01, its second IP
+  if(name === 'license-hub-controller' || name === 'license-hub-worker') return 4; // 9.0: node pool, service pool
   return 1;
 }
 // VIP rows that are not one plain IP of their VLAN.
@@ -121,6 +124,7 @@ function mustCidr(text, what){
   if(!c) throw new Error(`${what}: invalid CIDR "${text}" (expected e.g. 10.20.0.0/22).`);
   return c;
 }
+const ipBefore = ip => { const n = Core.ipToInt(ip||''); return n === null ? null : Core.intToIp(n-1); };
 const overlaps = (a,b) => a.network <= b.broadcast && b.network <= a.broadcast;
 
 // Addresses of one subnet; a WLD row sharing a Management VLAN works on the same Subnet object.
@@ -142,7 +146,7 @@ class Subnet {
 }
 
 // What has to be placed on each VLAN row: reserved ranges, then appliances, VIPs and hosts.
-function placements(rows, project, mgmt, plan){
+function placements(rows, project, plan){
   const map = new Map(rows.vlans.map(v => [v, {pieces:[], items:0}]));
   const unassigned = [];
   const rowOf = r => Core.findApplianceVLAN(rows.vlans, r.domain, r.vlan);
@@ -158,16 +162,15 @@ function placements(rows, project, mgmt, plan){
   for(const row of [...rows.appliances, ...rows.vips, ...rows.hosts]){
     const name = itemName(row);
     if(row.staticIPRequired === false) continue; // embedded Identity Broker: no IP
+    if(name === 'license-hub-kafka-01') continue; // placed with license-hub-pool-01
     if(row.existing){ unassigned.push({row, name, reason:'existing component: keeps its current IP'}); continue; }
     const ex = row.vipName !== undefined ? vipException(row, project) : null;
     if(ex){ unassigned.push({row, name, ...ex}); continue; }
     const v = rowOf(row);
     if(!v){ unassigned.push({row, name, reason:`no VLAN named ${row.vlan}`}); continue; }
     if(v.existing){ unassigned.push({row, name, reason:`existing network ${v.vlanName}: pick a free IP with the network team`}); continue; }
-    add(v, {kind:'item', row, name, count:blockSize(name)});
+    add(v, {kind:'item', row, name, count:blockSize(name), next:name === 'license-hub-pool-01' ? rows.appliances.find(a => a.applianceName === 'license-hub-kafka-01') : null});
   }
-  // core/reference.js: License Hub = 9 IPs, of which only 3 are listed as appliances.
-  if(mgmt.sspEnabled || mgmt.aviDeployed) reserve('license-hub-controller', 'licenseHub', 'License Hub node + service pools (rest of the 9 documented IPs)', 6);
   return {map, unassigned};
 }
 
@@ -177,7 +180,7 @@ function allocate(dom, rows, addressing, soft, notes){
   const AZ1 = ' — AZ1', softVlan = v => soft && (soft.vlans.get(vkey(v)) || soft.vlans.get(v.az === 'AZ1' ? vkey(v).slice(0,-AZ1.length) : vkey(v)+AZ1));
   const a = addressing||{};
   const plan = Core.buildMgmtServicesPlan(mgmt, project);
-  const {map, unassigned} = placements(rows, project, mgmt, plan);
+  const {map, unassigned} = placements(rows, project, plan);
   const warnings = [];
 
   // Workload VLANs flagged "shared" reuse the Management VLAN of the same name.
@@ -289,7 +292,7 @@ function allocate(dom, rows, addressing, soft, notes){
       const out = new Map();
       // Fixed positions first, so that automatic ones flow around them.
       for(const p of pieces){
-        const hard = p.kind === 'item' ? fixed.get(p.row)?.ip : null;
+        const hard = p.kind === 'item' ? fixed.get(p.row)?.ip || ipBefore(fixed.get(p.next)?.ip) : null;
         const prev = useSoft ? (p.kind === 'item' ? soft.items.get(itemKey(p.row))?.ip : soft.ranges[p.key]) : null;
         const n = Core.ipToInt(hard || prev || '');
         if(n === null) continue;
@@ -315,7 +318,7 @@ function allocate(dom, rows, addressing, soft, notes){
         if(p.key === 'vcfa'){ mgmt.vcfaRangeStart = r.start; mgmt.vcfaRangeEnd = r.end; }
       }
     });
-    placed.forEach((n,p) => { if(p.kind === 'item'){ p.row.ipAddress = Core.intToIp(n); if(p.count > 1) p.row.ipRangeEnd = Core.intToIp(n+p.count-1); } });
+    placed.forEach((n,p) => { if(p.kind === 'item'){ p.row.ipAddress = Core.intToIp(n); if(p.next) p.next.ipAddress = Core.intToIp(n+1); else if(p.count > 1) p.row.ipRangeEnd = Core.intToIp(n+p.count-1); } });
     // VLAN range: network pool / IP pool VLANs are one block; elsewhere it covers the planned IPs + the engine's requirement.
     const need = ownNeed(v);
     if(POOL_ONLY.includes(v.vlanType) || lo === Infinity){
@@ -369,7 +372,7 @@ export function createPlan(need, {previous=null, lang='fr'}={}){
       const auto = previousSuggestion(previous, r);
       return [itemKey(r), {ip:r.ipAddress, fqdn:r.fqdn && r.fqdn !== auto ? r.fqdn : ''}];
     })),
-    ranges:{svcRuntime:previous.managementDomain.svcRuntimeRangeStart, vcfa:previous.managementDomain.vcfaRangeStart, licenseHub:previous.reserved.find(r => r.key === 'licenseHub')?.start},
+    ranges:{svcRuntime:previous.managementDomain.svcRuntimeRangeStart, vcfa:previous.managementDomain.vcfaRangeStart},
   };
   const res = allocate(dom, rows, need.addressing, soft, dom.notes);
   fillFqdns(dom, rows, soft);

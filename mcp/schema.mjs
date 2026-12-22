@@ -1,8 +1,9 @@
 // Input schemas of the MCP tools. Field names are those of the website / JSON export; unknown fields are refused so that
 // a misspelt option is never silently ignored.
 import { z } from 'zod';
-import { parseCidr, ipToInt } from '../core/index.js';
+import { parseCidr, ipToInt, VCF_VERSIONS, IMPORT_CONFIGS } from '../core/index.js';
 
+const CHECKS = IMPORT_CONFIGS.filter(c => c.mode === 'check').map(c => c.key);
 const count = (min,max) => z.number().int().min(min).max(max);
 const ip = z.string().refine(v => ipToInt(v) !== null, 'expected an IPv4 address');
 const cidr = z.string().refine(v => parseCidr(v) !== null, 'expected an IPv4 CIDR such as 10.20.0.0/22');
@@ -29,11 +30,15 @@ const hosts = {
   witnessDedicatedVsanVmk:z.boolean().optional(), tepInterfacesPerHost:count(1,4).optional(),
   vksEnabled:z.boolean().optional().describe('vSphere Kubernetes Service / Supervisor'), vksLBType:vksLBType.optional(), vksVPCs:vksVPCs.optional(),
   sspEnabled:z.boolean().optional().describe('vDefend Security Services Platform'), additionalServices:additionalServices.optional(),
+  vpcConnectivity:z.enum(['centralized','distributed']).optional().describe('9.1+. distributed adds an external VLAN for the Distributed Transit Gateway'),
+  vpcExternalIPs:count(1,4000).optional().describe('IPs of that external VLAN'),
+  vnaNodeCount:count(0,2).optional().describe('9.1+, distributed connectivity or VLAN-backed VPC: Virtual Network Appliances for NAT / LB / DHCP. 2 = HA'),
+  hcxEnabled:z.boolean().optional().describe('HCX Manager'),
 };
 
 const project = z.strictObject({
   projectName:z.string().optional(), customerName:z.string().optional(),
-  vcfVersion:z.enum(['9.0','9.1','9.1.1','9.1.2']).optional(),
+  vcfVersion:z.enum(VCF_VERSIONS).optional().describe('Default: the latest one'),
   scenario:z.enum(['vcf-standard','vcf-automation','vcf-automation-vks','consolidated-3node-vsan-esa','private-ai','custom']).optional(),
   deploymentType:z.enum(['greenfield','brownfield']).optional(),
   subnetBufferEnabled:z.boolean().optional(), subnetBufferPercent:count(0,200).optional().describe('Growth margin used to size subnets'),
@@ -51,11 +56,9 @@ const management = z.strictObject({
   nsxEdgeDeployed:z.boolean().optional(), nsxEdgeNodeCount:count(1,32).optional(),
   fleetPlacement:z.enum(['shared-mgmt-vlan','dedicated-fleet-vlan','nsx-overlay-segment','nsx-vlan-segment']).optional()
     .describe('Network of the VCF management components: shared with the Management VM Network, dedicated VLAN, or dedicated VLAN + NSX overlay segment (needs NSX Edge). nsx-vlan-segment: 9.0 only'),
-  vpcConnectivity:z.enum(['centralized','distributed']).optional().describe('distributed adds an external VLAN for the Distributed Transit Gateway (9.1+)'),
-  vpcExternalIPs:count(1,4000).optional(),
-  aviDeployed:z.boolean().optional().describe('Avi Load Balancer controllers'),
+  aviDeployed:z.boolean().optional().describe('Avi Load Balancer controllers'), aviControllerCount:z.union([z.literal(1),z.literal(3)]).optional(),
   svcRuntimeReserve30:z.boolean().optional().describe('Reserve the 30 recommended Services Runtime IPs instead of the minimum of 12'),
-  logMgmtExtraReplicas:count(0,20).optional(), realtimeMetricsEnabled:z.boolean().optional(),
+  logMgmtExtraReplicas:count(0,20).optional(), logMgmtReplicaSize:z.enum(['small','medium','large']).optional(), realtimeMetricsExtraWorkers:count(0,20).optional(), realtimeMetricsEnabled:z.boolean().optional(),
   vcfOperations:z.strictObject({enabled:z.boolean().optional(), mode:z.enum(['standalone','enterprise']).optional().describe('1 node, or 3 nodes + VIP'), remoteCollectorCount:count(0,32).optional().describe('9.0 only'), cloudProxyEnabled:z.boolean().optional(), licenseServerEnabled:z.boolean().optional()}).optional(),
   vcfOperationsForLogs:z.strictObject({enabled:z.boolean().optional(), mode:z.enum(['standalone','clustered']).optional().describe('9.0 only'), workerCount:count(0,32).optional().describe('9.0 only'), integratedLBVIP:z.boolean().optional().describe('9.0 only')}).optional().describe('Log Management in 9.1+'),
   vcfOperationsForNetworks:z.strictObject({enabled:z.boolean().optional(), platformNodeCount:count(1,16).optional(), collectorCount:count(0,32).optional()}).optional(),
@@ -69,6 +72,7 @@ const workloadDomain = z.strictObject({
   domainRole:z.enum(['standard-vi','platform-services','runtime-kubernetes','ai-workloads','mixed']).optional(),
   nsxEnabled:z.boolean().optional(),
   nsxManagerMode:z.enum(['shared','standalone','clustered']).optional().describe('shared = NSX Manager of the Management Domain'),
+  vpcMode:z.enum(['full-stack','vlan-backed']).optional().describe('vlan-backed (9.1.1+): no Host TEP and no NSX Edge, an external VLAN instead'),
   edgeRequired:z.boolean().optional(), edgeNodeCount:count(1,32).optional(),
   dedicatedVLANs:z.boolean().optional().describe('false = host VLANs shared with the Management Domain'),
   sharedEdgeUplinks:z.boolean().optional(),
@@ -76,7 +80,13 @@ const workloadDomain = z.strictObject({
   deployMode:z.enum(['deploy','import']).optional().describe('import = existing vCenter imported by VCF Operations; its networks and IPs are kept, not allocated'),
   importVcVersion:z.enum(['8.0u3','9.0','9.1']).optional(), importVcLocation:z.enum(['self','mgmt']).optional().describe('Where the imported vCenter VM runs'),
   importNsx:z.enum(['new','existing','shared']).optional(), importOverlay:z.enum(['no-tep','dedicated-tep','mgmt-vmk']).optional(), importEdgeSync:z.boolean().optional(),
-  importChecklist:z.record(z.string(), z.boolean()).optional().describe('Broadcom import prerequisites. Set a key to true only when the user confirmed it: versions, vlcmImages, drsFull, vds8, noVss, noElm, noVcha, notSddcManaged, staticVmk, singleVmkPerType, allClusters, dnsFwdRev'),
+  importEsxVersion:z.enum(['same','8.0u3','9.0','9.1']).optional().describe('ESX version of the imported hosts; same = as the vCenter'),
+  importVcNetwork:z.enum(['same','separate']).optional().describe('separate (9.1.2+) = vCenter on a management VLAN different from the VCF one'),
+  importMgmtVmkPerHost:count(1,8).optional().describe('More than 1: 9.1.2+'), importVmotionVmkPerHost:count(1,8).optional().describe('More than 1: 9.1.2+'),
+  importTwoNodeWitness:z.boolean().optional().describe('Two-node vSAN cluster with its witness'),
+  importSharedNsxFrom:z.enum(['mgmt','wld']).optional().describe('With importNsx shared: NSX Manager of the Management Domain or of another workload domain'),
+  importSharedNsxVersion:z.enum(['4.2','9.0','9.1']).optional().describe('With importSharedNsxFrom wld'),
+  importChecklist:z.partialRecord(z.enum(CHECKS), z.boolean()).optional().describe('"Supported Import Configurations" lines to verify (see the import section of the plan). Set a key to true only when the user confirmed that the requirement is met, or that the unsupported configuration is absent'),
   notes:z.string().optional(),
 });
 

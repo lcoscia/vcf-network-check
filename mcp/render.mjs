@@ -1,5 +1,7 @@
 // Markdown rendering of a plan (planner.mjs) for the MCP tool results and the .md export.
-export const SECTIONS = ['summary','vlans','reserved','appliances','vips','hosts','components','validation'];
+import { importConfigsFor, importTextKey, isImportWld, translate, translations } from '../core/index.js';
+
+export const SECTIONS = ['summary','import','vlans','reserved','appliances','vips','hosts','components','validation'];
 
 const esc = v => String(v ?? '').replace(/\|/g,'\\|').replace(/\s*\n\s*/g,' ');
 function table(head, rows){
@@ -13,6 +15,12 @@ const RENDER = {
     ...(p.notes.length ? ['**Assumptions — tell the user:**\n'+p.notes.map(n => `- ${n}`).join('\n')] : []),
     ...(p.warnings.length ? ['**Allocation warnings:**\n'+p.warnings.map(n => `- ${n}`).join('\n')] : []),
     ...(p.changes.length ? ['**Changes (+ added, ~ modified, - removed):**\n'+p.changes.map(n => `- \`${n}\``).join('\n')] : [])],
+  import:p => p.workloadDomains.filter(isImportWld).flatMap(w => {
+    const t = (k,v) => translate(translations, p.lang === 'en' ? 'en' : 'fr', k, v), ver = p.project.vcfVersion;
+    const status = c => c.mode === 'auto' ? t('imp.auto') : c.mode === 'info' ? '' : w.importChecklist?.[c.key] ? `✓ ${t(c.ok ? 'imp.verified_ok' : 'imp.verified_ko')}` : `**? \`${c.key}\`**`;
+    return [`## ${w.domainName}: ${t('imp.title')} — VCF ${ver}`, 'Ask the user about each line marked **?**, then record the answers with importChecklist.',
+      table(['Category','','Configuration','Status'], importConfigsFor(w, ver).map(c => [t(`imp.cat.${c.cat}`), t(c.ok ? 'imp.supported' : 'imp.unsupported'), t(importTextKey('imp', c.key, ver)), status(c)]))];
+  }),
   vlans:p => ['## VLANs', table(['Domain','VLAN','ID','CIDR','Gateway','Range','IPs required','Min. mask','MTU','Notes'],
     p.vlans.map(v => [v.domain, v.vlanName, v.vlanId, v.cidr, v.gateway, range(v.rangeStart,v.rangeEnd), v.requiredIPs, v.recommendedCIDR, v.recommendedMTU,
       [v.existing&&'existing', v.scope==='shared'&&'shared', v.stretchedL2&&'L2 stretched AZ1/AZ2', v.vlanType==='overlay'&&'NSX segment, no VLAN ID'].filter(Boolean).join(', ')]))],
