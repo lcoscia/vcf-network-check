@@ -129,6 +129,31 @@ npm test   # node --test tests/*.test.mjs — Node 20+
 
 The suite runs on every push and pull request (GitHub Actions, `.github/workflows/test.yml`). Validation messages are asserted against the FR translations in `core/i18n.js`, so rewording a message does not break the tests as long as its variables stay the same.
 
+## MCP server (use the planner from Claude)
+
+`mcp/` is a local [MCP](https://modelcontextprotocol.io) server built on the same `core/` engine: describe a VCF deployment in plain language and get
+VLANs, subnets, IPs, VIPs, reserved ranges, FQDNs and the design validation. On top of the website it **assigns** the addresses: give it a supernet and a
+first VLAN ID and it carves the subnets and fills every IP. It runs over stdio on your machine and sends nothing out.
+
+```bash
+cd mcp && npm install          # once, Node >= 20
+```
+
+- **Claude Code**, in this repository: `.mcp.json` is already there, approve the server at startup. From anywhere:
+  `claude mcp add --scope user vcf-net-planner -- node "/absolute/path/to/mcp/server.mjs"`
+- **Claude Desktop**: Settings → Developer → Edit Config, then restart:
+  `{"mcpServers":{"vcf-net-planner":{"command":"node","args":["/absolute/path/to/mcp/server.mjs"]}}}`
+
+| Tool | Purpose |
+|---|---|
+| `create_plan` | Need (hosts, topology, storage, services, workload domains, addressing) → full plan |
+| `update_plan` | Change a plan; addresses already assigned are kept while they fit, differences are listed |
+| `get_plan` | Read sections of a plan |
+| `load_plan` | Open a JSON exported by the website or by VCF Planning & Preparation |
+| `export_plan` | Write `json` (Import JSON in the website), `xlsx` (same workbook), `md` — default folder `~/Downloads`, or `VCF_PLANNER_EXPORT_DIR` |
+
+Example: *"VCF 9.1.2, vSAN stretched management domain with 8 hosts, one PROD workload domain with 6 hosts and NSX Edges, everything in 10.20.0.0/19 as /24, VLANs from 1600, site par, domain corp.example.com."*
+
 ## Interoperability with VCF Planning & Preparation
 
 - **FQDN convention** (`core/fqdn.js`) — same table as the P&P tool: instance components `<site>-<inst>-vc01`, `nsx01a/b/c` (VIP `nsx01`), `en01/02`, `<site>-vcf01` (SDDC Manager), `<site>-ic01`, `<site>-sr01`, `<site>-cp01` in the child zone (`<site>.<parent>`); fleet components `flt-ops01a/b/c` (LB `flt-ops01`), `flt-fc01`, `flt-lc01`, `flt-idb01`, `flt-logs01`, `flt-auto01`, `flt-vcfa-sr01`, `flt-net01a` in the parent zone; hosts `<site>0<az>-<inst>-r01-esxNN` (restart at 01 in AZ2), witness `<site>-<inst>-cl01-vsw01`. Projects without a site code keep `[prefix-]name.suffix`.

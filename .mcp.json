@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "vcf-net-planner": { "command": "node", "args": ["mcp/server.mjs"] }
+  }
+}
