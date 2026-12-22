@@ -146,7 +146,7 @@ cd mcp && npm install          # once, Node >= 20
 
 | Tool | Purpose |
 |---|---|
-| `create_plan` | Need (hosts, topology, storage, services, workload domains, addressing) → full plan |
+| `create_plan` | Need (hosts, topology, storage, services, workload domains, addressing) → full plan. While structuring choices are missing it returns the questions to ask you instead (addressing, naming, hosts, storage, NSX, components, import prerequisites…); answer, or say which ones to leave to the default |
 | `update_plan` | Change a plan; addresses already assigned are kept while they fit, differences are listed |
 | `get_plan` | Read sections of a plan |
 | `load_plan` | Open a JSON exported by the website or by VCF Planning & Preparation |

@@ -5,6 +5,7 @@ import test from 'node:test';
 const C = await import(new URL('../core/index.js', import.meta.url));
 const { createPlan, updatePlan, loadPlan, toWebsiteJson } = await import(new URL('../mcp/planner.mjs', import.meta.url));
 const { render } = await import(new URL('../mcp/render.mjs', import.meta.url));
+const { missingQuestions, renderQuestions, QUESTION_IDS } = await import(new URL('../mcp/questions.mjs', import.meta.url));
 
 const ADDR = {supernets:['10.20.0.0/16'], vlanIdStart:1600};
 const DNS = {projectName:'T', siteCode:'par', parentDomain:'corp.example.com'};
@@ -123,4 +124,35 @@ test('clear errors', () => {
 test('markdown rendering escapes cells', () => {
   const p = createPlan({workloadDomains:[{domainName:'A|B'}], addressing:ADDR});
   assert.ok(render(p).includes('A\\|B'));
+});
+
+const ids = (need,o) => missingQuestions(need,o).map(q => q.id);
+const FULL_MGMT = {hostCount:4, storageType:'vmfs', topologyMode:'single-site', nsxManagerMode:'clustered', nsxEdgeDeployed:false, fleetPlacement:'shared-mgmt-vlan', svcRuntimeReserve30:true,
+  vcfOperations:{mode:'enterprise'}, vcfAutomation:{enabled:false}, vcfOperationsForLogs:{enabled:false}, vcfOperationsForNetworks:{enabled:false}};
+const FULL = {project:{...DNS, subnetBufferPercent:20}, addressing:ADDR, management:FULL_MGMT, workloadDomains:[]};
+test('questions: everything missing is asked, a complete need asks nothing', () => {
+  assert.deepEqual(ids({}), ['addressing','naming','buffer','mgmtHosts','mgmtNsx','mgmtComponents','mgmtServicesNetwork','workloadDomains']);
+  assert.deepEqual(ids(FULL), []);
+  assert.deepEqual(ids({}, {useDefaultsFor:QUESTION_IDS}), []);
+  assert.deepEqual(ids({...FULL, addressing:{supernets:['10.0.0.0/16']}}), ['addressing']);
+});
+test('questions: only what was left out, with the engine default', () => {
+  const [q] = missingQuestions({...FULL, management:{...FULL_MGMT, nsxManagerMode:undefined}});
+  assert.deepEqual([q.id, q.fields], ['mgmtNsx', [{path:'management.nsxManagerMode', default:C.DEFAULT_MGMT.nsxManagerMode}]]);
+  assert.deepEqual(ids({...FULL, management:{...FULL_MGMT, hostCount:undefined, az1HostCount:4, az2HostCount:4}}), []);
+});
+test('questions: 15 identical imports are asked once', () => {
+  const w = {deployMode:'import', importNsx:'new', nsxManagerMode:'standalone'};
+  const qs = missingQuestions({...FULL, workloadDomains:Array.from({length:15}, () => w)});
+  assert.deepEqual(qs.map(q => q.id), ['wldHosts','wldImport','importChecklist']);
+  assert.ok(qs.every(q => q.domains.length === 15 && q.domains[14] === 'WLD-15'));
+  const text = renderQuestions(qs);
+  assert.ok(text.includes('importChecklist.noElm') && !/undefined|imp\./.test(text));
+  // A line answered "no" is answered: it stays an error in the plan but is not asked again.
+  const done = Object.fromEntries(qs[2].checks.map(c => [c.key, false]));
+  assert.ok(!ids({...FULL, workloadDomains:[{...w, importChecklist:done}]}).includes('importChecklist'));
+});
+test('questions: domains to deploy, and shared NSX', () => {
+  assert.deepEqual(ids({...FULL, workloadDomains:[{}]}), ['wldHosts','wldNsx','wldServices']);
+  assert.ok(!ids({...FULL, workloadDomains:[{deployMode:'import', nsxManagerMode:'shared'}]}).includes('wldNsx'));
 });

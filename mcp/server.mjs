@@ -11,6 +11,7 @@ import XLSX from 'xlsx';
 import { createPlan, updatePlan, loadPlan, toWebsiteJson, toExcel } from './planner.mjs';
 import { render, SECTIONS } from './render.mjs';
 import { needShape, lang } from './schema.mjs';
+import { missingQuestions, renderQuestions, QUESTION_IDS } from './questions.mjs';
 
 const WEBSITE = 'https://vcfplanner.lcoscia.fr/';
 const MAX_CHARS = 60000; // about what MCP clients accept in one tool result
@@ -33,15 +34,21 @@ function reply(id, sections){
 const server = new McpServer({name:'vcf-net-planner', version:appVersion}, {instructions:
 `VCF 9.x network planning (Broadcom design rules), same engine as ${WEBSITE}.
 Turn the user's description into a create_plan call, then refine with update_plan and deliver with export_plan.
-- Pass only what the user said. Everything left out takes the planner's default and is listed under "Assumptions": repeat the ones that matter.
-- Address space, VLAN IDs, site code and DNS domain cannot be guessed. If missing, still create the plan (it gives sizes and names), then ask for them.
+- Pass only what the user said. While structuring choices are missing, create_plan returns questions instead of a plan: ask the user all of them, wait for the answers, then call it again with the complete need.
+- Never answer these questions yourself. useDefaultsFor is only for the questions the user chose to leave to the default or cannot answer yet.
+- Address space, VLAN IDs, site code and DNS domain cannot be guessed. What still takes a default is listed under "Assumptions": repeat the ones that matter.
 - Report every blocker and warning of the Validation section. Never correct computed figures by hand: change the need instead.`});
 
 server.registerTool('create_plan', {
   title:'Create a VCF network plan',
-  description:'Computes VLANs, subnets, IPs, VIPs, reserved ranges, FQDNs, ESXi hosts and design validation for a VCF 9.x deployment. With addressing.supernets it assigns real CIDRs and IPs; without, it gives the required IP counts and minimum masks. Returns a planId.',
-  inputSchema:{...needShape, lang}, annotations:{readOnlyHint:true, openWorldHint:false},
-}, ({lang, ...need}) => reply(store(createPlan(need, {lang}))));
+  description:'Computes VLANs, subnets, IPs, VIPs, reserved ranges, FQDNs, ESXi hosts and design validation for a VCF 9.x deployment. With addressing.supernets it assigns real CIDRs and IPs; without, it gives the required IP counts and minimum masks. Returns a planId — or, while structuring choices are missing, no plan but the questions to ask the user first.',
+  inputSchema:{...needShape, lang, useDefaultsFor:z.array(z.enum(QUESTION_IDS)).optional()
+    .describe('Ids of the returned questions that the user explicitly left to the default or cannot answer yet. Never fill it on your own initiative')}, annotations:{readOnlyHint:true, openWorldHint:false},
+}, ({lang, useDefaultsFor, ...need}) => {
+  const questions = missingQuestions(need, {useDefaultsFor, lang});
+  if(questions.length) return {content:[{type:'text', text:renderQuestions(questions, lang)}]};
+  return reply(store(createPlan(need, {lang})));
+});
 
 server.registerTool('update_plan', {
   title:'Change a plan',
