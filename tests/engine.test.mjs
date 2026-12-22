@@ -39,9 +39,9 @@ test('vMSC asymmetric hosts = warning, vSAN = blocker', ()=>{
 test('cleared AZ field does not concatenate', ()=>{
   assert.equal(C.effectiveHostCount({topologyMode:'stretched',az1HostCount:'',az2HostCount:4,hostCount:4}),4);
 });
-test('WLD stretched defaults 2+2 → 4 hosts', ()=>{
+test('WLD stretched defaults 3+3 → 6 hosts', ()=>{
   const w={...C.defaultWorkloadDomain(1),topologyMode:'stretched',storageType:'vmfs'};
-  assert.equal(build({},{},[w]).sum[1].hostCount,4);
+  assert.equal(build({},{},[w]).sum[1].hostCount,6);
 });
 test('9.1.1 / 9.1.2 behave like 9.1 for version-gated rules', ()=>{
   for(const ver of ['9.1','9.1.1','9.1.2']){
@@ -113,7 +113,7 @@ test('vMSC workload domain: single rows', ()=>{
   const w={...C.defaultWorkloadDomain(1),topologyMode:'stretched',storageType:'vmfs'};
   const wv=build({},{},[w]).vlans.filter(v=>v.domain===w.domainName);
   assert.ok(!wv.some(v=>/AZ[12]/.test(v.vlanName)));
-  assert.equal(wv.find(v=>v.vlanName==='ESXi Management').requiredIPs,4);
+  assert.equal(wv.find(v=>v.vlanName==='ESXi Management').requiredIPs,6);
 });
 test('vSAN stretched keeps per-AZ rows', ()=>{
   const r=build({topologyMode:'vsan-stretched'});
@@ -127,9 +127,12 @@ test('plan sizing: 12 + Log Mgmt + RTM, or 30 when reserved', ()=>{
   const P=m=>C.buildMgmtServicesPlan({...clone(C.DEFAULT_MGMT),...m},{...C.DEFAULT_PROJECT});
   assert.equal(P({}).pool.size,18);                         // default: Log Mgmt on → 12 + 6
   assert.equal(P({vcfOperationsForLogs:{...C.DEFAULT_MGMT.vcfOperationsForLogs,enabled:false}}).pool.size,12);
-  assert.equal(P({logMgmtExtraReplicas:2,realtimeMetricsEnabled:true}).pool.size,28); // 12+10+6
+  assert.equal(P({logMgmtExtraReplicas:2,realtimeMetricsEnabled:true}).pool.size,26); // 12+(6+2×1)+6
+  assert.equal(P({logMgmtExtraReplicas:2,logMgmtReplicaSize:'large',realtimeMetricsEnabled:true}).pool.size,28);
+  assert.equal(P({realtimeMetricsEnabled:true,realtimeMetricsExtraWorkers:2}).pool.size,12+6+6+4); // HA: 2 per worker
+  assert.equal(P({nsxManagerMode:'standalone',realtimeMetricsEnabled:true,realtimeMetricsExtraWorkers:2}).pool.size,12+6+6+2);
   assert.equal(P({svcRuntimeReserve30:true}).pool.size,30);
-  assert.equal(P({logMgmtExtraReplicas:6,realtimeMetricsEnabled:true,svcRuntimeReserve30:true}).pool.size,36);
+  assert.equal(P({logMgmtExtraReplicas:6,logMgmtReplicaSize:'large',realtimeMetricsEnabled:true,svcRuntimeReserve30:true}).pool.size,36);
   assert.deepEqual(P({}).endpoints.map(e=>e.key),['fleet','instance','runtime','idb','logs-vip']);
   assert.equal(C.buildMgmtServicesPlan(clone(C.DEFAULT_MGMT),{...C.DEFAULT_PROJECT,vcfVersion:'9.0'}),null);
 });

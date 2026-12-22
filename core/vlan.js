@@ -1,9 +1,9 @@
 // Pure VLAN domain logic: builds management/workload VLAN lists and derives helper lookups.
 
-import { recommendCIDR } from './sizing.js?v=1.33.0';
-import { isVcf91Plus, isStretchedTopology, hasVsanWitness, effectiveHostCount, azNetworkMode, RECOMMENDED_MTU, isImportWld, wldHasOwnNsxManager, wldNsxManagerExisting, wldHasHostTep, wldInfraVlan } from './data.js?v=1.33.0';
-import { ipToInt, intToIp } from './iprange.js?v=1.33.0';
-import { buildMgmtServicesPlan } from './mgmtservices.js?v=1.33.0';
+import { recommendCIDR } from './sizing.js?v=1.34.0';
+import { isVcf91Plus, isStretchedTopology, hasVsanWitness, effectiveHostCount, azNetworkMode, RECOMMENDED_MTU, isImportWld, wldHasOwnNsxManager, wldNsxManagerExisting, wldHasHostTep, wldInfraVlan, wldVcenterVlan, wldHasEdge, wldHasWitness, wldHasVpcExternal, isVlanBackedWld, vnaNodeCount, aviControllerCount, needsLicenseHub, importVmkPerHost, IMPORT_VC_VLAN } from './data.js?v=1.34.0';
+import { ipToInt, intToIp } from './iprange.js?v=1.34.0';
+import { buildMgmtServicesPlan } from './mgmtservices.js?v=1.34.0';
 
 // ── VLAN ENGINE ─────────────────────────────────────────────────
 let _vlanId=0;
@@ -54,7 +54,7 @@ export function buildManagementVLANs(mgmt, project, workloadDomains=[], t=k=>k) 
   // their own IP on the same network, OUTSIDE that pool — counted on top of it.
   const msPlan=buildMgmtServicesPlan(mgmt,project);
   const svcRuntimeBlockSize=msPlan?msPlan.pool.size:0;
-  const fleetIPsBase=msPlan?(msPlan.endpoints.length+svcRuntimeBlockSize):1;
+  const fleetIPsBase=msPlan?(msPlan.endpoints.length+svcRuntimeBlockSize):2; // 9.0: Fleet appliance + Fleet VIP
   const msEndpointNames={fleet:'Fleet',instance:'Instance',runtime:'Services Runtime',idb:'Identity Broker','logs-vip':'Log Management'};
   const msEndpointsNote=msPlan?`${msPlan.endpoints.length} endpoint IPs outside the pool (${msPlan.endpoints.map(e=>msEndpointNames[e.key]).join(', ')})`:'';
   const msPoolNote=msPlan?`Services Runtime node pool: ${svcRuntimeBlockSize} IPs (${msPlan.pool.consumers.map(c=>c.key==='runtime'?'12 min':c.key==='logs'?`Log Mgmt ${c.ips}`:`Real-time Metrics ${c.ips}`).join(' + ')}${svcRuntimeBlockSize>msPlan.pool.required?`, reserved ${svcRuntimeBlockSize}`:''})`:'';
@@ -71,11 +71,19 @@ export function buildManagementVLANs(mgmt, project, workloadDomains=[], t=k=>k) 
   const nsxVIPCount=1;
   const nsxEdgeMgmtIPs=mgmt.nsxEdgeDeployed?mgmt.nsxEdgeNodeCount:0;
   const fleetCountInMgmtVM=fleetDedicated?0:fleetIPsBase;
-  const additionalSvcIPs=mgmt.additionalServices.filter(s=>!s.requiresDedicatedVLAN).reduce((a,s)=>a+s.applianceCount,0);
-  const aviControllerIPs=mgmt.aviDeployed?3+1:0;
+  const additionalSvcIPs=mgmt.additionalServices.filter(s=>!s.requiresDedicatedVLAN).reduce((a,s)=>a+s.applianceCount+(s.requiresVIP?s.vipCount:0),0);
+  const aviControllerIPs=mgmt.aviDeployed?aviControllerCount(mgmt)+1:0;
+  // Appliances of the Workload Domains and shared services that live on this network (core/appliances.js).
+  const onMgmtVM=workloadDomains.filter(w=>wldInfraVlan(w)==='Management VM Network');
+  const wldVcenterIPs=workloadDomains.filter(w=>wldVcenterVlan(w)==='Management VM Network').length;
+  const hcxIPs=(mgmt.hcxEnabled?1:0)+onMgmtVM.filter(w=>w.hcxEnabled).length;
+  const vnaIPs=vnaNodeCount(mgmt,project.vcfVersion)+workloadDomains.reduce((n,w)=>n+vnaNodeCount(w,project.vcfVersion),0);
+  const sspInstallerIP=mgmt.sspEnabled?1:0;
+  // License Hub 2.0 (9.1+): 1 management IP + 2 contiguous. 9.0: node pool 4 + service pool 4 + installer.
+  const licenseHubIPs=needsLicenseHub(mgmt,workloadDomains)?(is91?3:9):0;
   const wldNSXManagerIPs=workloadDomains.reduce((sum,wld)=>{
-    // Imported WLD: only an NSX Manager deployed by the import onto the Management Domain takes new IPs here.
-    if(!wldHasOwnNsxManager(wld)||wldNsxManagerExisting(wld)||wldInfraVlan(wld)!=='Management VM Network')return sum;
+    // Imported WLD: only when its vCenter (hence its NSX Manager, new or existing) runs on the Management Domain.
+    if(!wldHasOwnNsxManager(wld)||wldInfraVlan(wld)!=='Management VM Network')return sum;
     return sum+(wld.nsxManagerMode==='clustered'?3:1)+1;
   },0);
   const opsCollectors=(!is91&&mgmt.vcfOperations.enabled)?mgmt.vcfOperations.remoteCollectorCount:0;
@@ -84,7 +92,7 @@ export function buildManagementVLANs(mgmt, project, workloadDomains=[], t=k=>k) 
   // 9.1: Log Management node IPs come from the Services Runtime pool and its FQDN IP is one of the Management Services
   // endpoints — both already in fleetIPsBase (core/mgmtservices.js), so nothing here ; 9.0 = master+workers architecture
   const logsInMgmtVM=(mgmt.vcfOperationsForLogs.enabled&&!mgmt.vcfOperationsForLogs.requiresDedicatedVLAN&&!fleetDedicated)?(is91?0:(mgmt.vcfOperationsForLogs.mode==='clustered'?1+mgmt.vcfOperationsForLogs.workerCount+(mgmt.vcfOperationsForLogs.integratedLBVIP?2:1):1)):0;
-  const netsNodesInMgmtVM=(mgmt.vcfOperationsForNetworks.enabled&&!mgmt.vcfOperationsForNetworks.requiresDedicatedVLAN&&!fleetDedicated)?mgmt.vcfOperationsForNetworks.platformNodeCount:0;
+  const netsNodesInMgmtVM=(mgmt.vcfOperationsForNetworks.enabled&&!mgmt.vcfOperationsForNetworks.requiresDedicatedVLAN&&!fleetDedicated)?mgmt.vcfOperationsForNetworks.platformNodeCount+(is91?0:1):0; // 9.0: + VIP
   // 9.1: VCF Automation Endpoint VIP (1 IP, vcf-automation-01) + dedicated VCF Services Runtime (1 IP) + /29 node
   // block (5 IPs: 3 node IPs + 2 buffer for redeploy/rolling updates) = 7 IPs total, per Broadcom's Network Design
   // Options page (VCF 9.1) — both appliances sit on aVLAN, so both must be counted here, consistent with how
@@ -99,13 +107,20 @@ export function buildManagementVLANs(mgmt, project, workloadDomains=[], t=k=>k) 
   // above; when fleetDedicated the License Server follows VCF Operations' VLAN (appliances.js) and is counted in
   // the fleetDedicated block below instead, to avoid double-counting it in both places.
   const licServerIP=(mgmt.vcfOperations.enabled&&mgmt.vcfOperations.licenseServerEnabled&&!mgmt.vcfOperations.requiresDedicatedVLAN&&!fleetDedicated)?1:0;
-  const mgmtVMIPs=1+1+nsxManagerCount+nsxVIPCount+nsxEdgeMgmtIPs+wldNSXManagerIPs+fleetCountInMgmtVM+additionalSvcIPs+aviControllerIPs+opsNodesInMgmtVM+opsCollectors+logsInMgmtVM+netsNodesInMgmtVM+netsCollectors+autoInMgmtVM+ibInMgmtVM+cloudProxyIP+licServerIP;
+  const mgmtVMIPs=1+1+nsxManagerCount+nsxVIPCount+nsxEdgeMgmtIPs+wldNSXManagerIPs+fleetCountInMgmtVM+additionalSvcIPs+aviControllerIPs+opsNodesInMgmtVM+opsCollectors+logsInMgmtVM+netsNodesInMgmtVM+netsCollectors+autoInMgmtVM+ibInMgmtVM+cloudProxyIP+licServerIP+wldVcenterIPs+hcxIPs+vnaIPs+sspInstallerIP+licenseHubIPs;
   const mgmtVMNotes=[
     'SDDC Manager, vCenter',
     `${nsxManagerCount} NSX Mgr + VIP`,
     nsxEdgeMgmtIPs?`${nsxEdgeMgmtIPs} Edge Mgmt`:'',
     !fleetDedicated?(is91?`${msEndpointsNote} + ${msPoolNote}`:'Fleet'):'',
+    wldVcenterIPs?`${wldVcenterIPs} WLD vCenter`:'',
+    wldNSXManagerIPs?`${wldNSXManagerIPs} WLD NSX Mgr + VIP`:'',
+    additionalSvcIPs?`${additionalSvcIPs} additional services`:'',
     aviControllerIPs?'AVI Controllers':'',
+    sspInstallerIP?'SSP Installer':'',
+    licenseHubIPs?`${licenseHubIPs} License Hub`:'',
+    vnaIPs?`${vnaIPs} VNA`:'',
+    hcxIPs?`${hcxIPs} HCX Manager`:'',
     opsCollectors?`${opsCollectors} Ops Collectors`:'',
     netsCollectors?`${netsCollectors} Nets Collectors`:'',
     autoInMgmtVM&&is91?'7 IPs VCF Automation (1 Endpoint VIP + 1 dedicated Services Runtime + /29: 3 nodes + 2 buffer)':'',
@@ -168,7 +183,7 @@ export function buildManagementVLANs(mgmt, project, workloadDomains=[], t=k=>k) 
 
   if(fleetDedicated){
     let fleetIPs=fleetIPsBase;
-    const fleetNotes=is91?[msEndpointsNote,msPoolNote]:['1 Fleet appliance (Simple mode)'];
+    const fleetNotes=is91?[msEndpointsNote,msPoolNote]:['1 Fleet appliance + VIP'];
     // Broadcom VCF 9.1 official Dedicated VLAN + NSX Overlay Segment model: VCF Operations / VCF Automation (9.0) /
     // VCF Operations for Networks are Day-2 components that move to the overlay segment — Fleet/Instance/Services
     // Runtime/Identity Broker (above) stay on the Day-0 dedicated VLAN. For the other 3 placement modes (no overlay
@@ -185,7 +200,7 @@ export function buildManagementVLANs(mgmt, project, workloadDomains=[], t=k=>k) 
       const n=(mgmt.vcfOperations.mode==='enterprise'?4:1)+licN;
       if(isOverlayModel){overlayIPs+=n;overlayNotes.push(`VCF Ops: ${n} IPs`+(licN?' (incl. License Server)':''));} else {fleetIPs+=n;fleetNotes.push(`VCF Ops: ${n} IPs`+(licN?' (incl. License Server)':''));}
     }
-    // 9.1: Log Management (6 base IPs +2/replica, Day-N) is allocated from the Services Runtime block itself — it
+    // 9.1: Log Management (6 base IPs + 1 or 2/replica, Day-N) is allocated from the Services Runtime block itself — it
     // stays with Fleet/Instance/Runtime (dedicated VLAN) even in overlay mode, it does not move to the overlay
     // segment ; 9.0 = master+workers architecture, counted like the other platform services below.
     if(mgmt.vcfOperationsForLogs.enabled&&!mgmt.vcfOperationsForLogs.requiresDedicatedVLAN){
@@ -195,7 +210,7 @@ export function buildManagementVLANs(mgmt, project, workloadDomains=[], t=k=>k) 
       }
     }
     if(mgmt.vcfOperationsForNetworks.enabled&&!mgmt.vcfOperationsForNetworks.requiresDedicatedVLAN){
-      const n=mgmt.vcfOperationsForNetworks.platformNodeCount;
+      const n=mgmt.vcfOperationsForNetworks.platformNodeCount+(is91?0:1); // 9.0: + VIP
       if(isOverlayModel){overlayIPs+=n;overlayNotes.push(`VCF Nets: ${n} IPs`);} else {fleetIPs+=n;fleetNotes.push(`VCF Nets: ${n} IPs`);}
     }
     // VCF Automation follows the same dedicated-VLAN/overlay placement as VCF Operations/Ops for Networks above
@@ -322,19 +337,22 @@ export function buildWorkloadVLANs(wld, project, t=k=>k) {
   const l2=isStretched?` — ${t('vlan.stretched_l2_note',{az1:wld.az1HostCount,az2:wld.az2HostCount})}`:'';
   const l2n=key=>azNetworkMode(wld,key)==='stretched'?l2:'';
   const azNote=` — ${t('vlan.per_az_note')}`;
+  // Imported hosts can have several management / vMotion VMkernels (9.1.2+): one IP each.
+  const mgmtVmk=importVmkPerHost(wld,'importMgmtVmkPerHost'), vmoVmk=importVmkPerHost(wld,'importVmotionVmkPerHost');
+  const vmkNote=(n,k,vmk)=>k>1?`${n} hosts × ${k} VMkernels = ${n*k} IPs`:`${n} ${vmk} IPs`;
 
   if(perAZ('hostMgmt')){
-    vlans.push(makeVLAN(domain,'ESXi Management — AZ1','management','vmk0 only','ESXi vmk0 — Availability Zone 1','mandatory',scope,wld.az1HostCount,`${wld.az1HostCount} vmk0 IPs (AZ1)${azNote}`,buf,bufPct));
-    vlans.push(makeVLAN(domain,'ESXi Management — AZ2','management','vmk0 only','ESXi vmk0 — Availability Zone 2','mandatory',scope,wld.az2HostCount,`${wld.az2HostCount} vmk0 IPs (AZ2)${azNote}`,buf,bufPct));
+    vlans.push(makeVLAN(domain,'ESXi Management — AZ1','management','vmk0 only','ESXi vmk0 — Availability Zone 1','mandatory',scope,wld.az1HostCount*mgmtVmk,`${vmkNote(wld.az1HostCount,mgmtVmk,'vmk0')} (AZ1)${azNote}`,buf,bufPct));
+    vlans.push(makeVLAN(domain,'ESXi Management — AZ2','management','vmk0 only','ESXi vmk0 — Availability Zone 2','mandatory',scope,wld.az2HostCount*mgmtVmk,`${vmkNote(wld.az2HostCount,mgmtVmk,'vmk0')} (AZ2)${azNote}`,buf,bufPct));
   } else {
-    vlans.push(makeVLAN(domain,'ESXi Management','management','vmk0 only','ESXi vmk0 for workload domain hosts','mandatory',scope,hostCount,`${hostCount} vmk0 IPs${l2n('hostMgmt')}`,buf,bufPct));
+    vlans.push(makeVLAN(domain,'ESXi Management','management','vmk0 only','ESXi vmk0 for workload domain hosts','mandatory',scope,hostCount*mgmtVmk,`${vmkNote(hostCount,mgmtVmk,'vmk0')}${l2n('hostMgmt')}`,buf,bufPct));
   }
   vlans.push(makeVLAN(domain,'VM / Application Network','vm-network','Workload VM network','Application VLAN','mandatory',scope,32,'Adjust to actual VM count'+l2,buf,bufPct));
   if(perAZ('vmotion')){
-    vlans.push(makeVLAN(domain,'vMotion — AZ1','vmotion','VMkernel vMotion','Live migration — Availability Zone 1','mandatory',scope,wld.az1HostCount,`${wld.az1HostCount} vmk IPs (AZ1)${azNote}`,buf,bufPct));
-    vlans.push(makeVLAN(domain,'vMotion — AZ2','vmotion','VMkernel vMotion','Live migration — Availability Zone 2','mandatory',scope,wld.az2HostCount,`${wld.az2HostCount} vmk IPs (AZ2)${azNote}`,buf,bufPct));
+    vlans.push(makeVLAN(domain,'vMotion — AZ1','vmotion','VMkernel vMotion','Live migration — Availability Zone 1','mandatory',scope,wld.az1HostCount*vmoVmk,`${vmkNote(wld.az1HostCount,vmoVmk,'vmk')} (AZ1)${azNote}`,buf,bufPct));
+    vlans.push(makeVLAN(domain,'vMotion — AZ2','vmotion','VMkernel vMotion','Live migration — Availability Zone 2','mandatory',scope,wld.az2HostCount*vmoVmk,`${vmkNote(wld.az2HostCount,vmoVmk,'vmk')} (AZ2)${azNote}`,buf,bufPct));
   } else {
-    vlans.push(makeVLAN(domain,'vMotion','vmotion','VMkernel vMotion','Live migration','mandatory',scope,hostCount,`${hostCount} vmk IPs${l2n('vmotion')}`,buf,bufPct));
+    vlans.push(makeVLAN(domain,'vMotion','vmotion','VMkernel vMotion','Live migration','mandatory',scope,hostCount*vmoVmk,`${vmkNote(hostCount,vmoVmk,'vmk')}${l2n('vmotion')}`,buf,bufPct));
   }
   if(wld.storageType==='nfs'){
     vlans.push(makeVLAN(domain,'NFS Storage','nfs',t('vlan.nfs_vmk_desc'),'NFS primary storage — 1 vmk per host. L2 mandatory.','mandatory',scope,hostCount,t('vlan.nfs_notes_wld',{n:hostCount})+l2,buf,bufPct));
@@ -349,7 +367,7 @@ export function buildWorkloadVLANs(wld, project, t=k=>k) {
 
   if(wld.nsxEnabled){
     if(!wldHasHostTep(wld)){
-      // Imported WLD without dedicated TEPs: no Host TEP VMkernel (9.1.1+ VLAN-backed VPC, or overlay on vmk0)
+      // No Host TEP VMkernel: VLAN-backed VPC (9.1.1+), or import without dedicated TEPs (VLAN / overlay on vmk0)
     } else if(perAZ('hostTep')){
       const tepAZ1=wld.az1HostCount*wld.tepInterfacesPerHost, tepAZ2=wld.az2HostCount*wld.tepInterfacesPerHost;
       vlans.push(makeVLAN(domain,'NSX Host TEP — AZ1','nsx-tep','NSX Host TEP pool','Geneve overlay — Availability Zone 1','mandatory',scope,tepAZ1,`${wld.az1HostCount} × ${wld.tepInterfacesPerHost} = ${tepAZ1} IPs (AZ1)${azNote}`,buf,bufPct));
@@ -358,14 +376,18 @@ export function buildWorkloadVLANs(wld, project, t=k=>k) {
       const tepIPs=hostCount*wld.tepInterfacesPerHost;
       vlans.push(makeVLAN(domain,'NSX Host TEP','nsx-tep','NSX Host TEP pool','Geneve overlay','mandatory',scope,tepIPs,`${hostCount} × ${wld.tepInterfacesPerHost} = ${tepIPs} IPs${l2n('hostTep')}`,buf,bufPct));
     }
-    if(wld.edgeRequired){
+    if(wldHasEdge(wld)){
       const edgeScope=wld.sharedEdgeUplinks?'shared':'dedicated';
       vlans.push(makeVLAN(domain,'NSX Edge TEP','nsx-tep','Edge TEP — separate from Host TEP','Dedicated TEP for Edge','mandatory',scope,wld.edgeNodeCount,`${wld.edgeNodeCount} Edge TEP IPs${l2}`,buf,bufPct));
       vlans.push(makeVLAN(domain,'NSX Edge Uplink 1','nsx-edge-uplink1','Edge uplink 1','N-S uplink','mandatory',edgeScope,wld.edgeNodeCount,`${wld.edgeNodeCount} IPs${l2}`,buf,bufPct));
       vlans.push(makeVLAN(domain,'NSX Edge Uplink 2','nsx-edge-uplink2','Edge uplink 2','Redundant uplink','mandatory',edgeScope,wld.edgeNodeCount,`${wld.edgeNodeCount} IPs${l2}`,buf,bufPct));
     }
   }
-  if(hasVsanWitness(wld.topologyMode)){
+  if(wldHasVpcExternal(wld,project.vcfVersion)){
+    const n=Math.max(1,Math.floor(Number(wld.vpcExternalIPs)||0));
+    vlans.push(makeVLAN(domain,'VPC External (Distributed Transit Gateway)','vpc-external','External network for the NSX Distributed Transit Gateway',isVlanBackedWld(wld)?'VLAN-backed VPC — external VLAN + gateway, extended to every host':'VPC Gateway Connectivity — Distributed','mandatory','dedicated',n,`${n} IPs planned for the VPC external IP block (public subnets / NAT; the gateway is excluded)${l2}`,buf,bufPct));
+  }
+  if(wldHasWitness(wld)){
     const witnessIPs=wld.witnessDedicatedVsanVmk?2:1;
     const witnessNotes=wld.witnessDedicatedVsanVmk
       ?'2 IPs: vmk0 (management) + vmk1 (dedicated vSAN witness traffic)'
@@ -380,25 +402,27 @@ export function buildWorkloadVLANs(wld, project, t=k=>k) {
     vlans.push(makeVLAN(domain,'SSP Network','service','Dedicated network for Security Services Platform (SSP)','SSP Node Pool + SSP Service IP Pool','scenario-driven','dedicated',14,'9 IPs Node Pool (3 controllers + min. 4 workers) + 5 IPs Service Pool (Instance + Messaging)',buf,bufPct));
   }
   wld.additionalServices.filter(s=>s.requiresDedicatedVLAN).forEach(svc=>vlans.push(makeVLAN(domain,`${svc.name} Network`,'service',`Dedicated VLAN for ${svc.name}`,`Service VLAN`,'optional','dedicated',svc.applianceCount+(svc.requiresVIP?svc.vipCount:0),svc.notes||'',buf,bufPct)));
+  if(wldVcenterVlan(wld)===IMPORT_VC_VLAN) vlans.push(makeVLAN(domain,IMPORT_VC_VLAN,'management','Management network of the imported vCenter','vCenter on a management VLAN different from the VCF one (9.1.2+)','mandatory','dedicated',1,'1 IP: existing vCenter',buf,bufPct));
   if(isImportWld(wld)) markImportExisting(wld,vlans,buf,bufPct);
   return markStretched(vlans,isStretched);
 }
 
 // Imported WLD: the host networks already exist (documented with their current VLAN/CIDR, flagged existing:true). When the
 // vCenter runs on its own cluster, its IP and the NSX Manager IPs (existing or deployed by the import) live on ESXi Management.
-const IMPORT_EXISTING_TYPES=['management','vm-network','vmotion','vsan','nfs'];
+const IMPORT_EXISTING_TYPES=['management','vm-network','vmotion','vsan','nfs','vsan-witness'];
 function markImportExisting(wld,vlans,buf,bufPct){
   vlans.forEach(v=>{
-    if(IMPORT_EXISTING_TYPES.includes(v.vlanType)||(v.vlanType.startsWith('nsx-')&&wld.importNsx==='existing'&&v.vlanName!=='NSX Host TEP'&&!v.vlanName.startsWith('NSX Host TEP —'))) v.existing=true;
+    if(IMPORT_EXISTING_TYPES.includes(v.vlanType)||(v.vlanType.startsWith('nsx-')&&wld.importNsx==='existing')) v.existing=true;
   });
   const infra=wldInfraVlan(wld);
   if(infra==='Management VM Network') return;
   const v=vlans.find(x=>x.vlanName===infra); if(!v) return;
   const nsx=wldHasOwnNsxManager(wld)?(wld.nsxManagerMode==='clustered'?3:1)+1:0;
-  const extra=1+nsx;
+  const vc=wldVcenterVlan(wld)===infra?1:0, extra=vc+nsx;
+  if(!extra) return;
   const rec=recommendCIDR(v.requiredIPs+extra,buf,bufPct);
   v.requiredIPs+=extra; v.recommendedCIDR=rec.recommendedCIDR; v.minimumCIDR=rec.recommendedCIDR;
-  v.notes+=` + vCenter${nsx?` + ${nsx-1} NSX Mgr + VIP${wld.importNsx==='new'?' (deployed by the import)':''}`:''}`;
+  v.notes+=`${vc?' + vCenter':''}${nsx?` + ${nsx-1} NSX Mgr + VIP${wld.importNsx==='new'?' (deployed by the import)':''}`:''}`;
 }
 
 // VLAN row an appliance/VIP lives on. Falls back to a name-only match on purpose: Workload Domain appliances

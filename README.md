@@ -1,4 +1,4 @@
-# VCF 9.1 Network Planner — v1.33.0
+# VCF 9.1 Network Planner — v1.34.0
 
 Single-page network design tool for VMware Cloud Foundation 9 pre-deployment planning. No login required — open `index.html` (served via a static HTTP server, see [Usage](#usage)) in a browser.
 
@@ -27,12 +27,12 @@ VCF 9.1.1 (updated Bill of Materials, supportability fixes — GA September 3, 2
 - **2 network models**: VCF Management Shared VLAN Network Model (Day 0) / VCF Management Dedicated VLAN Network Model (Day 2 via fleet lifecycle API)
 - **VCF Automation (cloud-native)**: 1 dedicated FQDN (endpoint/VIP) + 1 dedicated VCF Services Runtime FQDN + separate /29 block (5 IPs: 3 node IPs + 2 buffer for redeploy/rolling updates) — independent from the Services Runtime block, defaults to the Management VM Network (dedicated VLAN via fleet lifecycle API) — no separate VA VMs
 - **Identity Broker**: containerized service in Services Runtime — 1 FQDN, IP allocated from the Services Runtime block, HA native (no separate VM/VIP)
-- **Log Management** (Day-N): Aria Operations for Logs 8.18 integrated in Management Services — 1 FQDN (LB endpoint) + 6 base IPs + 2 IPs per additional replica, all from the Services Runtime block
+- **Log Management** (Day-N): Aria Operations for Logs 8.18 integrated in Management Services — 1 FQDN (LB endpoint) + 6 base IPs + 1 IP per additional small/medium replica (2 per large one), all from the Services Runtime block
 - **Real-time Metrics** (Day-N): new 9.x component — 0 FQDN + 6 IPs, from the Services Runtime block (internal CIDR 198.18.0.0/15)
 - **NSX Manager VIP**: reserved in all modes including Simple (VCF IP Allocation Workbook best practice for non-disruptive future HA scale-out)
 - **Cloud Proxy**: replaces Remote Collectors in 9.x — 1 FQDN per VCF instance
 - **SSP (Security Services Platform)**: hosts vDefend (NDR, malware prevention, security intelligence) — 1:1:1 with an NSX Manager cluster; 1 SSPI installer + SSP instance (3 controllers + 5-10 workers); ~21 IPs / 3 FQDNs per instance (SSPI, SSP Ingress, SSP Messaging); opt-in toggle at Management Domain level and per Workload Domain; domains on a shared NSX Manager cluster are not double-counted
-- **License Hub (vDefend + Avi)**: distinct from License Server — manages vDefend/Avi subscription licensing (up to 120 endpoints); deployed once per Fleet (1 Controller + 1 Worker + 1 Installer = 9 IPs, 1 FQDN); auto-enabled as soon as SSP or Avi is in use
+- **License Hub (vDefend + Avi)**: distinct from License Server — manages vDefend/Avi subscription licensing (up to 120 endpoints); deployed once per Fleet (9.1+, License Hub 2.0: 3 IPs = management + 2 contiguous, 2 FQDNs = appliance + Kafka; 9.0: Controller + Worker + Installer = 9 IPs); auto-enabled as soon as SSP or Avi is in use
 
 #### VCF 9.0
 - Fleet Appliance (1 FQDN), classic platform service VM architecture
@@ -129,6 +129,31 @@ npm test   # node --test tests/*.test.mjs — Node 20+
 
 The suite runs on every push and pull request (GitHub Actions, `.github/workflows/test.yml`). Validation messages are asserted against the FR translations in `core/i18n.js`, so rewording a message does not break the tests as long as its variables stay the same.
 
+## MCP server (use the planner from Claude)
+
+`mcp/` is a local [MCP](https://modelcontextprotocol.io) server built on the same `core/` engine: describe a VCF deployment in plain language and get
+VLANs, subnets, IPs, VIPs, reserved ranges, FQDNs and the design validation. On top of the website it **assigns** the addresses: give it a supernet and a
+first VLAN ID and it carves the subnets and fills every IP. It runs over stdio on your machine and sends nothing out.
+
+```bash
+cd mcp && npm install          # once, Node >= 20
+```
+
+- **Claude Code**, in this repository: `.mcp.json` is already there, approve the server at startup. From anywhere:
+  `claude mcp add --scope user vcf-net-planner -- node "/absolute/path/to/mcp/server.mjs"`
+- **Claude Desktop**: Settings → Developer → Edit Config, then restart:
+  `{"mcpServers":{"vcf-net-planner":{"command":"node","args":["/absolute/path/to/mcp/server.mjs"]}}}`
+
+| Tool | Purpose |
+|---|---|
+| `create_plan` | Need (hosts, topology, storage, services, workload domains, addressing) → full plan |
+| `update_plan` | Change a plan; addresses already assigned are kept while they fit, differences are listed |
+| `get_plan` | Read sections of a plan |
+| `load_plan` | Open a JSON exported by the website or by VCF Planning & Preparation |
+| `export_plan` | Write `json` (Import JSON in the website), `xlsx` (same workbook), `md` — default folder `~/Downloads`, or `VCF_PLANNER_EXPORT_DIR` |
+
+Example: *"VCF 9.1.2, vSAN stretched management domain with 8 hosts, one PROD workload domain with 6 hosts and NSX Edges, everything in 10.20.0.0/19 as /24, VLANs from 1600, site par, domain corp.example.com."*
+
 ## Interoperability with VCF Planning & Preparation
 
 - **FQDN convention** (`core/fqdn.js`) — same table as the P&P tool: instance components `<site>-<inst>-vc01`, `nsx01a/b/c` (VIP `nsx01`), `en01/02`, `<site>-vcf01` (SDDC Manager), `<site>-ic01`, `<site>-sr01`, `<site>-cp01` in the child zone (`<site>.<parent>`); fleet components `flt-ops01a/b/c` (LB `flt-ops01`), `flt-fc01`, `flt-lc01`, `flt-idb01`, `flt-logs01`, `flt-auto01`, `flt-vcfa-sr01`, `flt-net01a` in the parent zone; hosts `<site>0<az>-<inst>-r01-esxNN` (restart at 01 in AZ2), witness `<site>-<inst>-cl01-vsw01`. Projects without a site code keep `[prefix-]name.suffix`.
@@ -139,6 +164,7 @@ The suite runs on every push and pull request (GitHub Actions, `.github/workflow
 
 | Version | Date | Notes |
 |---|---|---|
+| v1.34.0 | Dec 2026 | Import of an existing vCenter aligned with VCF 9.1.2: Broadcom's "Supported Import Configurations" table filtered on the target version (supported / not supported, lines to verify), several management / vMotion VMkernels per host and vCenter on its own management VLAN (9.1.2+), ESX version, shared NSX compatibility, two-node vSAN + witness, extra prerequisites. IP counts fixed: License Hub 2.0 (3 IPs / 2 FQDNs), Log Management replicas (+1 small/medium, +2 large), Real-time Metrics workers, WLD vCenters and service VIPs on the Management VM Network, overlay range. FQDNs of workload domains follow their position whatever their name; `.local` warning limited to containerised services; stretched vSAN defaults 3+3 with sizing warnings. New options: VLAN-backed VPC without TEP (9.1.1+), Virtual Network Appliances, 1 or 3 Avi controllers, HCX Manager. A blank project always starts on the latest VCF version; a restored one offers the switch. |
 | v1.33.0 | Dec 2026 | Added VCF 9.1.2 (maintenance release, GA November 24, 2026) as a selectable version — now the default recommended version; the engine treats any 9.1.x as 9.1 (`isVcf91Plus`, previously an unknown 9.1.x fell back to the 9.0 rules) and the 9.1.1 vCenter-import rules as 9.1.1+ (`isVcf911Plus`); P&P import maps 9.1.2.x to 9.1.2 (was 9.1). Broadcom P&P workbook v1.9.1.200 (9.1.1 / 9.1.2): same VLAN / FQDN conventions, no row changes. |
 | v1.32.0 | Oct 2026 | "Import" Workload Domain (VCF Operations › Import a vCenter): Deploy / Import selector per WLD; existing vCenter, hosts and VMkernel networks documented and flagged `existing` (kept in duplicate / overlap checks); only NSX Manager deployed (new / existing / shared, 1 or 3 nodes + VIP); overlay without TEP (9.1.1 default), dedicated TEPs or on vmk0; Broadcom prerequisite checklist + import validations (TechDocs 9.1, KB 427706 / 408239 / 438505 / 445210); max 24 VI WLDs (`core/data.js` `isImportWld`). |
 | v1.31.0 | Oct 2026 | Broadcom P&P 9.1 workbook FQDN convention (site code / instance / parent domain, `sfo-m01-vc01`, `sfo-vcf01`, `flt-*` fleet FQDNs in the parent zone, `sfo0<az>-m01-r01-esxNN` hosts restarting at 01 in AZ2; proposals only, legacy prefix projects migrated softly — `core/fqdn.js`); DNS / NTP server fields; JSON export `meta` block + frozen row names for the VCF Planning & Preparation importer; import of a P&P JSON with applied / ignored report (`core/pp-import.js`). |

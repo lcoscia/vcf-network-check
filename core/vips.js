@@ -1,6 +1,6 @@
 // Pure VIP domain logic: builds management/workload virtual IP inventories.
 
-import { isVcf91Plus, isImportWld, wldHasOwnNsxManager, wldNsxManagerExisting, wldInfraVlan } from './data.js?v=1.33.0';
+import { isVcf91Plus, isImportWld, wldHasOwnNsxManager, wldNsxManagerExisting, wldInfraVlan } from './data.js?v=1.34.0';
 
 // ── VIP ENGINE ──────────────────────────────────────────────────
 let _vipId=0;
@@ -38,8 +38,8 @@ export function buildManagementVIPs(mgmt,project){
   if(mgmt.vcfOperations.enabled&&!(is91&&mgmt.vcfOperations.mode!=='enterprise')){const v=platVLAN(mgmt.vcfOperations.requiresDedicatedVLAN,'VCF Operations Network');vips.push(mkVIP('VCF Operations VIP','VCF Operations',domain,v,is91?'Optional — external load balancer FQDN in front of the VCF Operations HA cluster.':mgmt.vcfOperations.mode==='enterprise'?'Enterprise analytics cluster VIP.':'Standalone VCF Operations VIP — reserved for DNS.'));}
   if(mgmt.vcfOperationsForLogs.enabled){
     if(is91){
-      // 9.1: Log Management = 1 FQDN (LB endpoint), IPs (6 base +2/replica) allocated from the VCF Services Runtime block — no separate UI/ILB VIPs
-      vips.push(mkVIP('VCF Log Management VIP','Log Management',domain,fleetVLAN,'Log Management endpoint (1 FQDN + 1 IP) — must be OUTSIDE the Services Runtime node pool. Its 6 node IPs (+2 per extra replica) are taken from that pool.'));
+      // 9.1: Log Management = 1 FQDN (LB endpoint), IPs (6 base + 1 or 2 per replica) allocated from the VCF Services Runtime block — no separate UI/ILB VIPs
+      vips.push(mkVIP('VCF Log Management VIP','Log Management',domain,fleetVLAN,'Log Management endpoint (1 FQDN + 1 IP) — must be OUTSIDE the Services Runtime node pool. Its 6 node IPs (+1 per extra small/medium replica, +2 per large one) are taken from that pool.'));
     } else {
       const v=platVLAN(mgmt.vcfOperationsForLogs.requiresDedicatedVLAN,'VCF Operations for Logs Network');
       vips.push(mkVIP('VCF Operations for Logs UI VIP','VCF Operations for Logs',domain,v,mgmt.vcfOperationsForLogs.mode==='clustered'?'UI/API VIP for Logs cluster.':'Standalone Logs VIP — reserved for DNS.'));
@@ -71,6 +71,11 @@ export function buildWorkloadVIPs(wld){
     const imp=isImportWld(wld), ex=wldNsxManagerExisting(wld);
     const v=mkVIP(`${domain} NSX Manager VIP`,'NSX Manager',domain,imp?wldInfraVlan(wld):'Management VM Network',ex?`Existing NSX Manager VIP of the imported vCenter.`:imp?`Appliance Cluster FQDN (VIP) of the NSX Manager deployed by the import of ${domain}.`:wld.nsxManagerMode==='clustered'?`NSX Manager cluster VIP for ${domain}.`:`NSX Manager VIP for ${domain} (reserved for DNS).`);
     if(ex) v.existing=true; vips.push(v);
+  }
+  if(isImportWld(wld)&&wld.nsxEnabled&&wld.importNsx==='shared'){
+    // Reference only: the NSX Manager belongs to another domain, which already plans its IP. The import asks for this FQDN.
+    const v=mkVIP(`${domain} NSX Manager VIP (shared)`,'NSX Manager',domain,wld.importSharedNsxFrom==='wld'?'':'Management VM Network',`Existing NSX Manager cluster joined by ${domain} (${wld.importSharedNsxFrom==='wld'?'another Workload Domain':'Management Domain'}): FQDN asked by the import, no IP to reserve.`);
+    v.existing=true; v.reference=true; vips.push(v);
   }
   if(wld.aviEnabled) vips.push(mkVIP(`${domain} AVI VIP Pool`,'AVI Load Balancer',domain,'AVI VIP Network',`LB VIP pool for ${domain} workloads.`));
   if(wld.vksEnabled){const lb=vksLBLabel(wld.vksLBType);vips.push(mkVIP(`${domain} VKS Supervisor VIP`,'VKS Supervisor',domain,'VKS Infrastructure',`Kubernetes API VIP for ${domain}.`));vips.push(mkVIP(`${domain} VKS Ingress VIP Pool`,'VKS Ingress',domain,'VKS Infrastructure',`${lb} VIP pool for ${domain} VKS ingress (Supervisor Service VPC public/private subnets).`));}

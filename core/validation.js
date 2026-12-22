@@ -1,8 +1,9 @@
 // Pure validation engine: runs design-rule checks across project/domain/VLAN state and returns structured messages.
 
-import { ipInCidr, rangeSize, ipToInt, ipInRange, rangesOverlap, parseCidr, cidrsOverlap, gatewayIP } from './iprange.js?v=1.33.0';
-import { buildMgmtServicesPlan, SVC_RUNTIME_MIN_IPS } from './mgmtservices.js?v=1.33.0';
-import { isVcf91Plus, isVcf911Plus, isStretchedTopology, hasVsanWitness, effectiveHostCount, logsLabel, isImportWld, IMPORT_CHECKLIST, MAX_VI_WLDS } from './data.js?v=1.33.0';
+import { ipInCidr, rangeSize, ipToInt, ipInRange, rangesOverlap, parseCidr, cidrsOverlap, gatewayIP } from './iprange.js?v=1.34.0';
+import { buildMgmtServicesPlan, SVC_RUNTIME_MIN_IPS } from './mgmtservices.js?v=1.34.0';
+import { isVcf91Plus, isVcf911Plus, isStretchedTopology, hasVsanWitness, effectiveHostCount, logsLabel, isImportWld, importConfigsFor, importTextKey, importEsxVersion, importSharedNsxVersion, isVcf912Plus, isTwoNodeImport, isVlanBackedWld, wldHasEdge, vnaNodeCount, MAX_VI_WLDS } from './data.js?v=1.34.0';
+import { suggestFqdn } from './fqdn.js?v=1.34.0';
 
 // ── VALIDATION ENGINE ────────────────────────────────────────────
 let _valId=0;
@@ -43,7 +44,7 @@ function stretchedHostChecks(msgs,d,label,dom){
 function plannedIPs(appliances,vips,hosts){
   return [
     ...appliances.map(a=>({name:a.applianceName,ip:(a.ipAddress||'').trim(),domain:a.domain,vlan:a.vlan,ref:{tab:'appliances',key:`app:${a.applianceName}`}})),
-    ...vips.map(v=>({name:v.vipName,ip:(v.ipAddress||'').trim(),domain:v.domain,vlan:v.vlan,ref:{tab:'vips',key:`vip:${v.vipName}`}})),
+    ...vips.filter(v=>!v.reference).map(v=>({name:v.vipName,ip:(v.ipAddress||'').trim(),domain:v.domain,vlan:v.vlan,ref:{tab:'vips',key:`vip:${v.vipName}`}})),
     ...hosts.map(h=>({name:h.hostName,ip:(h.ipAddress||'').trim(),domain:h.domain,vlan:h.vlan,ref:{tab:'hosts',key:`host:${h.id}`}})),
   ].filter(x=>ipToInt(x.ip)!==null);
 }
@@ -81,29 +82,89 @@ function ipPlanChecks(msgs,vlans,appliances,vips,hosts,t){
 }
 
 // Stretched topology vs principal storage: a vSAN stretched cluster needs vSAN storage; a vMSC is the non-vSAN option.
+// Shared NSX Manager an imported vCenter joins × its vCenter version (TechDocs 9.1 import page, compatibility table).
+const SHARED_NSX = {'9.1|9.1':'full', '9.1|9.0':'pinned', '9.0|9.0':'full', '4.2|8.0u3':'legacy'};
+const VER_ORDER = {'8.0u3':0, '9.0':1, '9.1':2};
+const VER_LABEL = {'8.0u3':'8.0 U3', '9.0':'9.0', '9.1':'9.1'};
+
 // Imported Workload Domain (VCF Operations › Import a vCenter) — TechDocs 9.1 "Import an Existing vCenter to Create a
 // Workload Domain" + KBs 427706 / 408239 / 438505 / 445210. Messages stay English (repo convention).
 function importWldChecks(msgs,d,wld,project,mgmt,t){
   const ref={tab:'workloads',key:`wld-import:${wld.id}`};
-  const ck=wld.importChecklist||{};
-  IMPORT_CHECKLIST.forEach(c=>{
-    if(!ck[c.key]) msgs.push(mkMsg(c.sev,'bring-up',d,`"${d}" (import): ${t(`val.imp.${c.key}`)}`,`${t('val.imp.chk_res')} (${c.src})`,ref));
-  });
-  const vc8=wld.importVcVersion==='8.0u3';
-  const v911=isVcf911Plus(project.vcfVersion);
-  if(wld.importNsx==='new'&&vc8&&wld.nsxManagerMode!=='clustered') msgs.push(mkMsg('blocker','nsx',d,`"${d}" (import): a single-node NSX Manager requires vCenter 9.0 or later — vCenter 8.x always gets a 3-node NSX Management Cluster.`,'Select the NSX Management Cluster (3 nodes).',ref));
-  if(wld.importNsx==='new'&&vc8&&isVcf91Plus(project.vcfVersion)) msgs.push(mkMsg('warning','nsx',d,`"${d}" (import): NSX 9.1 is not compatible with vCenter 8.0 U3 — the import precheck fails when a new NSX 9.1 is deployed (KB 445210).`,'Upgrade the vCenter to 9.x before the import, or import into a fleet whose NSX bundle matches vCenter 8.x.',ref));
-  if(wld.importNsx==='shared'&&project.vcfVersion==='9.0') msgs.push(mkMsg('blocker','nsx',d,`"${d}" (import): VCF 9.0 cannot share the Management Domain NSX Manager with an imported vCenter (KB 438505).`,'Create a new NSX Manager instance, or target VCF 9.1.',ref));
-  if(wld.importOverlay==='mgmt-vmk'&&v911) msgs.push(mkMsg('blocker','nsx',d,`"${d}" (import): VCF 9.1.1+ no longer offers the "overlay on ESX management VMkernel" option — imports default to a VLAN-backed VPC without TEPs.`,'Choose "No TEP" or "Dedicated TEPs (API)".',ref));
-  if(isStretchedTopology(wld.topologyMode)){
-    const min=v911?2:3, az1=Number(wld.az1HostCount)||0, az2=Number(wld.az2HostCount)||0;
-    if(hasVsanWitness(wld.topologyMode)&&(az1<min||az2<min)) msgs.push(mkMsg('blocker','bring-up',d,`"${d}" (import): a stretched vSAN cluster needs at least ${min} hosts per AZ to be imported.`,`Set ${min}+ hosts in AZ1 and AZ2.`,ref));
+  const add=(sev,cat,text,fix)=>msgs.push(mkMsg(sev,cat,d,`"${d}" (import): ${text}`,fix,ref));
+  const note=(cat,text)=>msgs.push(mkNote(cat,d,`"${d}" (import): ${text}`,null,ref));
+  const ck=wld.importChecklist||{}, ver=project.vcfVersion;
+  // "Supported Import Configurations" lines the user has to verify, for this target version and this import.
+  importConfigsFor(wld,ver).filter(c=>c.mode==='check'&&!ck[c.key]).forEach(c=>add(c.sev,'bring-up',t(importTextKey('val.imp',c.key,ver)),`${t('val.imp.chk_res')} (${c.src})`));
+  const vc=wld.importVcVersion, vc8=vc==='8.0u3', esx=importEsxVersion(wld);
+  const is91=isVcf91Plus(ver), v911=isVcf911Plus(ver), v912=isVcf912Plus(ver);
+
+  // Versions
+  if(VER_ORDER[esx]>VER_ORDER[vc]) add('blocker','bring-up',`ESX ${VER_LABEL[esx]} hosts cannot be managed by vCenter ${VER_LABEL[vc]}.`,'Check the vCenter and ESX versions.');
+  const nsx91=wld.importNsx==='shared'?importSharedNsxVersion(wld,ver)==='9.1':vc==='9.1';
+  if(vc==='9.1'&&nsx91&&esx==='9.0') add('error','nsx','vCenter and NSX 9.1 with ESX 9.0.x hosts — the clusters are skipped by the NSX configuration (ESX/NSX version mismatch).','Upgrade the hosts to ESX 9.1 before the import.');
+
+  // NSX Manager
+  if(wld.importNsx==='new'&&vc8&&wld.nsxManagerMode!=='clustered') add('blocker','nsx','a single-node NSX Manager requires vCenter 9.0 or later — vCenter 8.x always gets a 3-node NSX Management Cluster.','Select the NSX Management Cluster (3 nodes).');
+  if(wld.importNsx==='new'&&vc8&&is91) add('warning','nsx','NSX 9.1 does not support vCenter 8.0 U3 — the import deploys the latest NSX release compatible with this vCenter (4.2.x), and the domain keeps its features until vCenter, ESX and NSX are upgraded.','Have the matching NSX 4.2.x install bundle ready and check the upgrade path to the target VCF release, or upgrade the vCenter to 9.1 first (KB 445210, KB 429205).');
+  if(wld.importNsx==='shared'){
+    const mgmtNsx=wld.importSharedNsxFrom!=='wld', nsx=importSharedNsxVersion(wld,ver);
+    if(mgmtNsx&&!is91) add('blocker','nsx','VCF 9.0 cannot share the Management Domain NSX Manager with an imported vCenter (KB 438505).','Create a new NSX Manager instance, join the NSX Manager of another Workload Domain, or target VCF 9.1.');
+    else{
+      const state=SHARED_NSX[`${nsx}|${vc}`];
+      if(!state) add('blocker','nsx',`vCenter ${VER_LABEL[vc]} cannot join a shared NSX ${nsx} Manager (supported pairs: NSX 9.1 with vCenter 9.1 or 9.0.x, NSX 9.0.x with vCenter 9.0.x, NSX 4.2.x with vCenter 8.0.x).`,'Upgrade the vCenter first, or choose another NSX Manager.');
+      else if(state!=='full') note('nsx',state==='pinned'?'NSX 9.1 shared with a vCenter 9.0.x runs in "pinned" state: features stay limited to those of vCenter 9.0.':'NSX 4.2.x shared with a vCenter 8.0.x runs in legacy mode.');
+    }
   }
-  if(effectiveHostCount(wld)<2) msgs.push(mkMsg('warning','bring-up',d,`"${d}" (import): the import precheck expects at least one cluster with more than one host.`,'Add a host to the cluster before the import.',ref));
-  if(wld.storageType==='vsan-osa') msgs.push(mkNote('bring-up',d,`"${d}" (import): vSAN OSA — deduplication without compression is not supported by the import (both on, both off, or compression only).`,null,ref));
-  if(wld.importNsx==='existing'&&wld.edgeRequired&&!wld.importEdgeSync) msgs.push(mkNote('nsx',d,`"${d}" (import): existing NSX Edges stay outside the VCF inventory unless "Edge cluster sync" is selected.`,null,ref));
-  if(!v911&&wld.importNsx!=='existing') msgs.push(mkNote('nsx',d,`"${d}" (import): VCF ${project.vcfVersion} activates NSX on every distributed port group with an allow-all Distributed Firewall rule (no longer done from 9.1.1).`,null,ref));
-  msgs.push(mkNote('bring-up',d,`"${d}" (import): ${wld.importOverlay==='dedicated-tep'?'dedicated Host TEPs need an MTU of 1600+ (1700 recommended) on the TEP VLAN':'no Host TEP — the existing MTU of 1500 can stay as is'}. Hosts of imported clusters are added/removed in the vSphere Client, not through VCF workflows (new clusters can use VCF workflows).`,null,ref));
+  if(wld.importNsx==='existing'&&wldHasEdge(wld)&&!wld.importEdgeSync) note('nsx','existing NSX Edges stay outside the VCF inventory unless "Edge cluster sync" is selected.');
+  if(!v911&&wld.importNsx!=='existing') note('nsx',`VCF ${ver} activates NSX on every distributed port group with an allow-all Distributed Firewall rule (no longer done from 9.1.1).`);
+
+  // Overlay
+  if(wld.importOverlay==='mgmt-vmk'){
+    if(v911) add('blocker','nsx','VCF 9.1.1+ no longer offers the "overlay on ESX management VMkernel" option — imports default to a VLAN-backed VPC without TEPs.','Choose "No TEP" or "Dedicated TEPs (API)".');
+    else if(vc!=='9.0'||esx!=='9.0') add('warning','nsx','"overlay on ESX management VMkernel" only takes effect when vCenter, NSX and ESX are all 9.0.x — it is ignored here.','Choose "No TEP" or "Dedicated TEPs (API)".');
+  }
+
+  // Networks: several VMkernels per host, vCenter on its own management VLAN (9.1.2+)
+  [['importMgmtVmkPerHost','management'],['importVmotionVmkPerHost','vMotion']].forEach(([key,type])=>{
+    const n=Number(wld[key]??1)||0;
+    if(n<1) add('blocker','bring-up',`each host needs at least one ${type} VMkernel.`,'Set 1 or more.');
+    else if(n>1&&!v912) add('blocker','bring-up',`${n} ${type} VMkernels per host — several VMkernels of the same traffic type are only supported from VCF 9.1.2.`,'Target VCF 9.1.2, or keep one VMkernel per traffic type.');
+  });
+  if(wld.importVcNetwork==='separate'&&!v912) add('blocker','bring-up','a vCenter on a management VLAN different from the VCF one is only supported from VCF 9.1.2.','Target VCF 9.1.2, or move the vCenter to the VCF management VLAN.');
+
+  // Clusters
+  if(hasVsanWitness(wld.topologyMode)){
+    const min=v911?2:3, az1=Number(wld.az1HostCount)||0, az2=Number(wld.az2HostCount)||0;
+    if(az1<min||az2<min) add('blocker','bring-up',`a stretched vSAN cluster needs at least ${min} hosts per AZ to be imported.`,`Set ${min}+ hosts in AZ1 and AZ2, or declare a two-node vSAN cluster with its witness (Single Site).`);
+  }
+  if(wld.importTwoNodeWitness){
+    if(!isTwoNodeImport(wld)) add('warning','bring-up','the "two-node vSAN + witness" option only applies to a single-site vSAN cluster — it is ignored here.','Untick it, or select Single Site and vSAN storage.');
+    else{
+      if(effectiveHostCount(wld)!==2) add('blocker','bring-up',`a two-node vSAN cluster has exactly 2 hosts + 1 witness (current: ${effectiveHostCount(wld)}).`,'Set 2 hosts, or untick the two-node option.');
+      note('bring-up','two-node vSAN is supported for VCF simple deployments — set admission control to 50% or more for CPU and memory.');
+    }
+  }
+  if(effectiveHostCount(wld)<2) add('warning','bring-up','the import precheck expects at least one cluster with more than one host.','Add a host to the cluster before the import.');
+  if(wld.storageType==='vsan-osa') note('bring-up','vSAN OSA — deduplication without compression is not listed as supported by the import (both on, both off, or compression only).');
+  note('bring-up',`${wld.importOverlay==='dedicated-tep'?'dedicated Host TEPs need an MTU of 1600+ (1700 recommended) on the TEP VLAN':'no Host TEP — the existing MTU of 1500 can stay as is'}. Hosts of imported clusters are added/removed in the vSphere Client, not through VCF workflows (new clusters can use VCF workflows).`);
+}
+
+// New domains on 9.1+: VLAN-backed VPC, Virtual Network Appliances, stretched vSAN sizing (TechDocs 9.1).
+function vpcChecks(msgs,d,label,dom,project){
+  const ver=project.vcfVersion, vlanBacked=isVlanBackedWld(dom), vna=vnaNodeCount(dom,ver);
+  if(vlanBacked){
+    if(!isVcf911Plus(ver)) msgs.push(mkMsg('blocker','nsx',d,`${label}a VLAN-backed VPC (no TEP) requires VCF 9.1.1 or later.`,'Target VCF 9.1.1+, or select the full-stack VPC.'));
+    if(dom.vksEnabled&&!vna) msgs.push(mkMsg('error','nsx',d,`${label}vSphere Supervisor on a VLAN-backed VPC needs a Virtual Network Appliance cluster (North/South services).`,'Set 1 or 2 VNA nodes.'));
+    if(dom.aviEnabled&&!vna) msgs.push(mkMsg('warning','nsx',d,`${label}Avi on a VLAN-backed VPC needs a Virtual Network Appliance cluster to provide DHCP to the Service Engines.`,'Set 1 or 2 VNA nodes.'));
+    msgs.push(mkNote('nsx',d,`${label}VLAN-backed VPC — the external VLAN and its gateway must be extended to every cluster of the domain, and the first cluster cannot share a VDS.`));
+  }
+  if(vna===1) msgs.push(mkNote('nsx',d,`${label}single Virtual Network Appliance — no HA (a cluster has 2 nodes).`));
+  if(vna) msgs.push(mkNote('nsx',d,`${label}VNA IPs are planned on Management VM Network. The Broadcom P&P workbook is contradictory (VM Management / ESX Management) — confirm the network before the deployment.`));
+}
+function stretchedVsanSizing(msgs,d,label,dom,min,what){
+  const az1=Number(dom.az1HostCount)||0, az2=Number(dom.az2HostCount)||0;
+  if(az1>0&&az2>0&&(az1<min||az2<min)) msgs.push(mkMsg('warning','bring-up',d,`${label}stretched vSAN cluster with ${az1}+${az2} hosts — Broadcom sizes ${what} at ${min*2} hosts minimum (${min} per AZ).`,`Set ${min}+ hosts in AZ1 and AZ2.`));
 }
 
 function topologyStorageChecks(msgs,d,label,dom,t){
@@ -175,6 +236,11 @@ export function runValidation(project,mgmt,workloads,vlans,t=k=>k,appliances=[],
   if(mgmt.topologyMode==='vsan-stretched') msgs.push(mkNote('bring-up',domain,t('val.vsan_warn'),t('val.vsan_warn_res')));
   if(mgmt.topologyMode==='stretched') msgs.push(mkNote('bring-up',domain,t('val.vmsc_l2_warn'),t('val.vmsc_l2_res')));
   if(isStretchedTopology(mgmt.topologyMode)) stretchedHostChecks(msgs,domain,'',mgmt);
+  if(is91&&mgmt.topologyMode==='vsan-stretched'){
+    const ha=mgmt.nsxManagerMode==='clustered';
+    stretchedVsanSizing(msgs,domain,'',mgmt,ha?4:3,`the first management cluster (${ha?'High Availability':'Simple'} model)`);
+  }
+  vpcChecks(msgs,domain,'',mgmt,project);
   topologyStorageChecks(msgs,domain,'',mgmt,t);
   if(mgmt.fleetPlacement==='nsx-overlay-segment'&&!mgmt.nsxEdgeDeployed) msgs.push(mkMsg('blocker','nsx',domain,t('val.overlay_block'),t('val.overlay_res')));
   // Model 4 (Dedicated VLAN + NSX Stretched Overlay Segment): fleetPlacement==='nsx-overlay-segment' combined with
@@ -227,13 +293,15 @@ export function runValidation(project,mgmt,workloads,vlans,t=k=>k,appliances=[],
     const wldHosts=effectiveHostCount(wld);
     const imp=isImportWld(wld);
     if(imp) importWldChecks(msgs,d,wld,project,mgmt,t);
+    else vpcChecks(msgs,d,`"${d}": `,wld,project);
+    if(wld.topologyMode==='vsan-stretched'&&!imp&&is91) stretchedVsanSizing(msgs,d,`"${d}": `,wld,3,'a workload domain cluster');
     if(wldHosts<3&&!imp) msgs.push(mkMsg('warning','bring-up',d,`"${d}" has only ${wldHosts} hosts. Min 3 recommended.`,'Add another host.'));
     if(wld.edgeRequired&&!wld.nsxEnabled) msgs.push(mkMsg('blocker','nsx',d,`"${d}": Edge required but NSX not enabled.`,'Enable NSX.'));
     if(wld.vksEnabled&&!wld.nsxEnabled) msgs.push(mkMsg('blocker','scenario',d,`"${d}": VKS enabled but NSX not enabled.`,'Enable NSX.'));
     if(wld.vksEnabled&&(!wld.vksVPCs||wld.vksVPCs.length===0)) msgs.push(mkMsg('info','vlan',d,t('val.vks_no_vpc'),t('val.vks_no_vpc_res')));
     if(wld.vksEnabled&&wld.vksLBType==='avi'&&!wld.aviEnabled) msgs.push(mkMsg('warning','scenario',d,t('val.vks_avi_mismatch'),t('val.vks_avi_mismatch_res')));
-    if(wld.edgeRequired&&wld.edgeNodeCount<2) msgs.push(mkMsg('warning','nsx',d,`"${d}": only 1 Edge node. Min 2 recommended.`,'Increase Edge count.'));
-    if(wld.tepInterfacesPerHost<2&&(!imp||wld.importOverlay==='dedicated-tep')) msgs.push(mkMsg('warning','nsx',d,`"${d}": TEP < 2 per host.`,'Set TEP to 2+.'));
+    if(wld.edgeRequired&&!isVlanBackedWld(wld)&&wld.edgeNodeCount<2) msgs.push(mkMsg('warning','nsx',d,`"${d}": only 1 Edge node. Min 2 recommended.`,'Increase Edge count.'));
+    if(wld.tepInterfacesPerHost<2&&(!imp||wld.importOverlay==='dedicated-tep')&&!isVlanBackedWld(wld)) msgs.push(mkMsg('warning','nsx',d,`"${d}": TEP < 2 per host.`,'Set TEP to 2+.'));
     if(wld.topologyMode==='vsan-stretched') msgs.push(mkNote('bring-up',d,`"${d}": ${t('val.vsan_warn')}`,t('val.vsan_warn_res')));
     if(wld.topologyMode==='stretched') msgs.push(mkNote('bring-up',d,`"${d}": ${t('val.vmsc_l2_warn')}`,t('val.vmsc_l2_res')));
     if(isStretchedTopology(wld.topologyMode)) stretchedHostChecks(msgs,d,`"${d}": `,wld);
@@ -300,8 +368,18 @@ export function runValidation(project,mgmt,workloads,vlans,t=k=>k,appliances=[],
     if(mgmt.storageType!=='vsan-esa') msgs.push(mkMsg('warning','scenario','Management Domain','Scenario "Consolidated / 3-Node vSAN ESA" expects vSAN ESA storage.','Set Storage Type to vSAN ESA.'));
     if(workloads.length>0) msgs.push(mkNote('scenario','Global','Consolidated Architecture: Workload Domain(s) typically run as resource pools on the shared 3-host Management cluster rather than separate clusters.','Refer to VCF 9.1 Consolidated Architecture design guidance.'));
   }
-  // TechDocs 9.1: "Domain suffixes such as .local are not supported."
-  const localFqdn=[project.fqdnSuffix,...appliances.map(a=>a.fqdn),...vips.map(v=>v.fqdn)].some(f=>/\.local\.?$/i.test((f||'').trim()));
+  // License Hub 2.0 service pool: two contiguous IPs.
+  const lh1=appliances.find(a=>a.applianceName==='license-hub-pool-01'), lh2=appliances.find(a=>a.applianceName==='license-hub-kafka-01');
+  const n1=ipToInt((lh1?.ipAddress||'').trim()), n2=ipToInt((lh2?.ipAddress||'').trim());
+  if(lh1&&lh2&&n1!==null&&n2!==null&&n2!==n1+1) msgs.push(mkMsg('error','vlan',domain,`License Hub service pool: ${lh1.ipAddress} and ${lh2.ipAddress} are not contiguous. The pool needs 2 contiguous IPs, the Kafka FQDN resolving to the second one.`,'Set the Kafka IP to the first pool IP + 1.',{tab:'appliances',key:'app:license-hub-kafka-01'}));
+
+  // ".local" is not supported for the containerised services only (services runtime, Log Management, VCF Automation):
+  // vCenter, ESX or NSX may keep such a name. Entered FQDN first, otherwise the one the planner suggests.
+  const containerised=is91
+    ?/^(fleet-01|mgmt-instance-01|vcf-svc-runtime|vcf-identity-broker-01|vcf-automation-01|vcf-automation-svcruntime-01|VCF Log Management VIP|VCF Automation VIP)$/
+    :/^(vcf-auto-va-\d+|VCF Automation VIP)$/;
+  const localFqdn=[...appliances.map(a=>['appliances',a.applianceName,a]),...vips.map(v=>['vips',v.vipName,v])]
+    .some(([kind,name,r])=>containerised.test(name)&&/\.local\.?$/i.test((r.fqdn||'').trim()||suggestFqdn(project,kind,name,r)));
   if(localFqdn) msgs.push(mkMsg('warning','scenario','Global',t('val.fqdn_local'),t('val.fqdn_local_res')));
   if(!project.projectName.trim()) msgs.push(mkMsg('info','scenario','Global','Project name is not set.','Enter project name.'));
 

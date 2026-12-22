@@ -1,6 +1,8 @@
 // Pure appliance/component domain logic: builds management/workload appliance inventories.
 
-import { isVcf91Plus, hasVsanWitness, isImportWld, wldHasOwnNsxManager, wldNsxManagerExisting, wldInfraVlan } from './data.js?v=1.33.0';
+import { isVcf91Plus, hasVsanWitness, isImportWld, wldHasOwnNsxManager, wldNsxManagerExisting, wldInfraVlan, wldVcenterVlan, wldHasEdge, wldHasWitness, isTwoNodeImport, vnaNodeCount, aviControllerCount, needsLicenseHub, DEFAULT_PROJECT } from './data.js?v=1.34.0';
+
+const VNA_NOTE=(i,n)=>`VNA node ${i} of ${n} (NAT / load balancing / DHCP of the Distributed Transit Gateway). Network to confirm: the P&P workbook is contradictory (VM Management / ESX Management).`;
 
 // ── APPLIANCE ENGINE ────────────────────────────────────────────
 let _appId=0;
@@ -9,7 +11,7 @@ export function mkApp(name,type,domain,vlan,staticIP,vipReq,fqdnReq,notes){
   return {id:`appliance-${++_appId}`,applianceName:name,applianceType:type,domain,vlan,staticIPRequired:staticIP,vipRequired:vipReq,fqdnRequired:fqdnReq,notes,ipAddress:'',fqdn:''};
 }
 
-export function buildManagementAppliances(mgmt,project,t=k=>k){
+export function buildManagementAppliances(mgmt,project,t=k=>k,workloadDomains=[]){
   resetAppCounter();
   const apps=[];
   const domain='Management Domain';
@@ -56,7 +58,8 @@ export function buildManagementAppliances(mgmt,project,t=k=>k){
     for(let i=1;i<=mgmt.nsxEdgeNodeCount;i++) apps.push(mkApp(`nsx-edge-mgmt-0${i}`,'NSX Edge Node',domain,'Management VM Network',true,false,true,`Edge node ${i}: eth0→Mgmt VM Net, TEP→NSX Edge TEP, fp-eth0/1→Uplink 1/2.`));
   }
   if(mgmt.aviDeployed){
-    for(let i=1;i<=3;i++) apps.push(mkApp(`avi-controller-0${i}`,'AVI Controller',domain,'Management VM Network',true,i===1,true,`AVI Controller node ${i} of 3.`));
+    const ac=aviControllerCount(mgmt);
+    for(let i=1;i<=ac;i++) apps.push(mkApp(`avi-controller-0${i}`,'AVI Controller',domain,'Management VM Network',true,i===1,true,`AVI Controller node ${i} of ${ac}. Node FQDN optional: Broadcom only requires the cluster VIP FQDN.`));
   }
 
   if(mgmt.sspEnabled){
@@ -64,7 +67,15 @@ export function buildManagementAppliances(mgmt,project,t=k=>k){
     apps.push(mkApp('ssp-node-pool','SSP Node Pool (3 controllers + workers)',domain,'SSP Network',true,false,false,'Pool of 9 IPs (3 controllers + minimum 4 workers, per Broadcom\'s documented 4-worker minimum) — not itemized IP by IP.'));
     apps.push(mkApp('ssp-service-pool','SSP Service IP Pool',domain,'SSP Network',true,true,true,'Contiguous pool of 5 IPs: SSP Instance (NSX metrics ingestion) + SSP Messaging (flow data).'));
   }
-  if(mgmt.sspEnabled||mgmt.aviDeployed){
+  const vna=vnaNodeCount(mgmt,project.vcfVersion);
+  for(let i=1;i<=vna;i++) apps.push(mkApp(`vna-mgmt-0${i}`,'Virtual Network Appliance',domain,'Management VM Network',true,false,true,VNA_NOTE(i,vna)));
+  if(mgmt.hcxEnabled) apps.push(mkApp('hcx-manager-mgmt-01','HCX Manager',domain,'Management VM Network',true,false,true,'HCX Manager paired with the Management Domain vCenter.'));
+  if(needsLicenseHub(mgmt,workloadDomains)&&is91){
+    // License Hub 2.0: one appliance + a pool of 2 contiguous IPs; the Kafka FQDN resolves to the second one.
+    apps.push(mkApp('license-hub-01','License Hub Appliance',domain,'Management VM Network',true,false,true,'License Hub 2.0 (vDefend + Avi) — one per Fleet. Management IP. FQDNs and IPs cannot be changed after deployment.'));
+    apps.push(mkApp('license-hub-pool-01','License Hub Service Pool (1st IP)',domain,'Management VM Network',true,false,false,'First of the 2 contiguous IPs of the service pool — no DNS record.'));
+    apps.push(mkApp('license-hub-kafka-01','License Hub Service Pool (2nd IP — Kafka)',domain,'Management VM Network',true,false,true,'Second IP of the service pool (first IP + 1): the Kafka FQDN must resolve to it.'));
+  } else if(needsLicenseHub(mgmt,workloadDomains)){
     apps.push(mkApp('license-hub-controller','License Hub Controller',domain,'Management VM Network',true,false,true,'Licenses vDefend + Avi subscriptions — deployed once per Fleet.'));
     apps.push(mkApp('license-hub-worker','License Hub Worker',domain,'Management VM Network',true,false,false,'Worker node of the License Hub cluster.'));
     apps.push(mkApp('license-hub-installer','License Hub Installer',domain,'Management VM Network',true,false,true,'Temporary installer — IP from a subnet with L2/L3 connectivity to the License Hub pool.'));
@@ -157,22 +168,24 @@ export function buildManagementAppliances(mgmt,project,t=k=>k){
   return apps;
 }
 
-export function buildWorkloadAppliances(wld,t=k=>k){
+export function buildWorkloadAppliances(wld,t=k=>k,project=DEFAULT_PROJECT){
   const apps=[];
   const domain=wld.domainName;
   const imp=isImportWld(wld), infra=wldInfraVlan(wld);
   if(imp){
-    const vc=mkApp(`vcenter-${domain.toLowerCase()}-01`,'vCenter Server',domain,infra,true,false,true,`Existing vCenter ${wld.importVcVersion} imported as ${domain} — keeps its current FQDN and IP.`);
+    const vc=mkApp(`vcenter-${domain.toLowerCase()}-01`,'vCenter Server',domain,wldVcenterVlan(wld),true,false,true,`Existing vCenter ${wld.importVcVersion} imported as ${domain} — keeps its current FQDN and IP.`);
     vc.existing=true; apps.push(vc);
   } else apps.push(mkApp(`vcenter-${domain.toLowerCase()}-01`,'vCenter Server',domain,'Management VM Network',true,false,true,`vCenter for ${domain}. IP in Mgmt Domain Mgmt VM Network.`));
 
-  if(hasVsanWitness(wld.topologyMode)){
+  const firstWitness=apps.length;
+  if(wldHasWitness(wld)){
     if(wld.witnessDedicatedVsanVmk){
       apps.push(mkApp(`vsan-witness-${domain.toLowerCase()}-mgmt`,'vSAN Witness Appliance (vmk0 — Management)',domain,'vSAN Witness Traffic — Witness Appliance',true,false,true,`Witness Host management interface for ${domain}. Independent 3rd site — not part of AZ1/AZ2 host count.`));
       apps.push(mkApp(`vsan-witness-${domain.toLowerCase()}-vsan`,'vSAN Witness Appliance (vmk1 — vSAN Witness Traffic)',domain,'vSAN Witness Traffic — Witness Appliance',true,false,true,`Dedicated witness traffic interface (vmk1) for ${domain}. Requires independent L3 path to both AZ1 and AZ2.`));
     } else {
-      apps.push(mkApp(`vsan-witness-${domain.toLowerCase()}`,'vSAN Witness Appliance',domain,'vSAN Witness Traffic — Witness Appliance',true,false,true,`Witness Host for ${domain} — shared vmk0 for management + witness traffic. Independent 3rd site, not part of AZ1/AZ2 host count.`));
+      apps.push(mkApp(`vsan-witness-${domain.toLowerCase()}`,'vSAN Witness Appliance',domain,'vSAN Witness Traffic — Witness Appliance',true,false,true,`Witness Host for ${domain} — shared vmk0 for management + witness traffic. ${isTwoNodeImport(wld)?'Two-node vSAN cluster.':'Independent 3rd site, not part of AZ1/AZ2 host count.'}`));
     }
+    if(imp) apps.slice(firstWitness).forEach(a=>{a.existing=true;});
   }
 
   if(wldHasOwnNsxManager(wld)){
@@ -187,13 +200,16 @@ export function buildWorkloadAppliances(wld,t=k=>k){
   }
   // Import: no Edge is deployed by the import itself — Edges of an already-registered NSX are existing (synced into the
   // VCF inventory with importEdgeSync), otherwise they are a Day-2 deployment after the import.
-  if(wld.nsxEnabled&&wld.edgeRequired){
+  if(wldHasEdge(wld)){
     const ex=imp&&wld.importNsx==='existing';
     for(let i=1;i<=wld.edgeNodeCount;i++){
       const a=mkApp(`nsx-edge-${domain.toLowerCase()}-0${i}`,'NSX Edge Node',domain,'VM / Application Network',true,false,true,ex?`Existing Edge node ${i} of the imported NSX${wld.importEdgeSync?' — synced into the VCF inventory (passwords reset)':''}.`:imp?`Edge node ${i}: Day-2 deployment after the import (not deployed by the import).`:`Edge node ${i}: eth0→VM/App Net, TEP→Edge TEP, fp-eth0/1→Uplink 1/2.`);
       if(ex) a.existing=true; apps.push(a);
     }
   }
+  const vna=vnaNodeCount(wld,project.vcfVersion);
+  for(let i=1;i<=vna;i++) apps.push(mkApp(`vna-${domain.toLowerCase()}-0${i}`,'Virtual Network Appliance',domain,'Management VM Network',true,false,true,VNA_NOTE(i,vna)));
+  if(wld.hcxEnabled) apps.push(mkApp(`hcx-manager-${domain.toLowerCase()}-01`,'HCX Manager',domain,infra,true,false,true,`HCX Manager paired with the ${domain} vCenter.`));
   if(wld.aviEnabled){
     apps.push(mkApp(`avi-se-${domain.toLowerCase()}-01`,'AVI Service Engine',domain,'AVI VIP Network',true,false,false,`AVI SE for ${domain}.`));
     apps.push(mkApp(`avi-se-${domain.toLowerCase()}-02`,'AVI Service Engine',domain,'AVI VIP Network',true,false,false,'AVI SE pair for HA.'));

@@ -80,6 +80,8 @@ function workbookLabel(ctx,kind,name,row,wldIndex){
   let m;
   if((m=/^nsx-manager-mgmt-0?(\d+)$/.exec(name)))return I(`${p}-nsx01${letter(+m[1])}`);
   if((m=/^nsx-edge-mgmt-0?(\d+)$/.exec(name)))return I(`${p}-en${pad2(+m[1])}`);
+  if((m=/^vna-mgmt-0?(\d+)$/.exec(name)))return I(`${p}-vna${pad2(+m[1])}`);
+  if(name==='hcx-manager-mgmt-01')return I(`${p}-hcx01`); // not in the workbook as such
   if((m=/^vcf-ops-0?(\d+)$/.exec(name)))return F(`flt-ops01${letter(+m[1])}`);
   if((m=/^vcf-ops-rc-0?(\d+)$/.exec(name)))return I(`${site}-cp${pad2(+m[1])}`);
   if((m=/^avi-controller-0?(\d+)$/.exec(name)))return I(`${p}-avi01${letter(+m[1])}`);
@@ -88,10 +90,13 @@ function workbookLabel(ctx,kind,name,row,wldIndex){
   if((m=/^vcf-auto-va-0?(\d+)$/.exec(name)))return F(`flt-auto01${letter(+m[1])}`);
   if(wldIndex){
     const w=wldTag(ctx,wldIndex);
-    if(/^vcenter-wld-/.test(name))return I(`${w}-vc01`);
-    if(/^vsan-witness-wld-/.test(name))return I(`${w}-cl01-vsw01`);
-    if((m=/^nsx-manager-wld-.*-0?(\d+)$/.exec(name)))return I(`${w}-nsx01${letter(+m[1])}`);
-    if((m=/^nsx-edge-wld-.*-0?(\d+)$/.exec(name)))return I(`${w}-en${pad2(+m[1])}`);
+    // By position of the domain, whatever its name ("PROD" → <site>-w01). -vsan = second VMkernel of the same witness.
+    if(/^vcenter-/.test(name))return I(`${w}-vc01`);
+    if(/^vsan-witness-/.test(name)&&!/-vsan$/.test(name))return I(`${w}-cl01-vsw01`);
+    if((m=/^nsx-manager-.*-0?(\d+)$/.exec(name)))return I(`${w}-nsx01${letter(+m[1])}`);
+    if((m=/^nsx-edge-.*-0?(\d+)$/.exec(name)))return I(`${w}-en${pad2(+m[1])}`);
+    if((m=/^vna-.*-0?(\d+)$/.exec(name)))return I(`${w}-vna${pad2(+m[1])}`);
+    if(/^hcx-manager-/.test(name))return I(`${w}-hcx01`);
   }
   return null;
 }

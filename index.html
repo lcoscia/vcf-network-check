@@ -323,6 +323,11 @@
     }
 
     /* ── GRID ──────────────────────────────────────────────────── */
+    .imp-col { border: 1px solid var(--gray-border); border-left: 3px solid var(--green, #2e9e5b); border-radius: 6px; padding: 8px 10px; }
+    .imp-col.ko { border-left-color: var(--red); }
+    .imp-head { font-size: 11px; font-weight: 700; margin-bottom: 4px; }
+    .imp-row { display: flex; gap: 10px; align-items: flex-start; font-size: 12px; padding: 4px 0; border-top: 1px solid var(--gray-border); }
+    .imp-check { white-space: nowrap; font-size: 11px; }
     .g2 { display: grid; grid-template-columns: repeat(2,1fr); gap: 12px; }
     .g3 { display: grid; grid-template-columns: repeat(3,1fr); gap: 12px; }
     .g4 { display: grid; grid-template-columns: repeat(4,1fr); gap: 12px; }
@@ -746,8 +751,9 @@
     <!-- Autosave restore banner -->
     <div class="infobox blue mb12" x-show="restoredBanner" style="display:none">
       <div class="flex-between">
-        <span class="text-xs" x-text="t('autosave.restored')"></span>
-        <span class="flex-center gap8">
+        <span class="text-xs"><span x-text="t('autosave.restored')"></span> <strong x-show="project.vcfVersion!==latestVcfVersion" x-text="t('autosave.outdated',{v:project.vcfVersion,latest:latestVcfVersion})"></strong></span>
+        <span class="flex-center gap8" style="margin-left:12px">
+          <button class="btn btn-primary btn-sm" x-show="project.vcfVersion!==latestVcfVersion" @click="upgradeVcfVersion()" x-text="t('autosave.upgrade',{latest:latestVcfVersion})"></button>
           <button class="btn btn-secondary btn-sm" @click="newProject()" x-text="confirmNew ? t('autosave.confirm_new') : t('autosave.new')"></button>
           <button class="btn btn-secondary btn-sm" @click="restoredBanner=false" :aria-label="t('help.close')">✕</button>
         </span>
@@ -773,10 +779,7 @@
           </div>
           <div class="field"><label>VCF Version</label>
             <select class="select" x-model="project.vcfVersion">
-              <option value="9.0">VCF 9.0</option>
-              <option value="9.1">VCF 9.1</option>
-              <option value="9.1.1">VCF 9.1.1</option>
-              <option value="9.1.2">VCF 9.1.2 (Recommended)</option>
+              <template x-for="v in vcfVersions" :key="v"><option :value="v" :selected="v===project.vcfVersion" x-text="'VCF '+v+(v===latestVcfVersion?' (Recommended)':'')"></option></template>
             </select>
             <span class="field-note" x-show="is91()">VCF Management Services — 5 FQDNs + /28 runtime block</span>
             <span class="field-note" x-show="!is91()">Fleet Appliance — 1 FQDN</span>
@@ -998,6 +1001,16 @@
           <div class="field" style="justify-content:flex-end;padding-bottom:2px">
             <label class="check-row"><input type="checkbox" x-model="managementDomain.sspEnabled" /> SSP / vDefend Enabled</label>
           </div>
+          <div class="field" style="justify-content:flex-end;padding-bottom:2px">
+            <label class="check-row"><input type="checkbox" x-model="managementDomain.hcxEnabled" /> <span x-text="t('hcx.label')"></span></label>
+          </div>
+          <div class="field" x-show="managementDomain.aviDeployed"><label x-text="t('avi.count')"></label>
+                  <select class="select" x-model.number="managementDomain.aviControllerCount">
+                    <option value="3" x-text="t('avi.three')"></option>
+                    <option value="1" x-text="t('avi.one')"></option>
+                  </select>
+                  <span class="field-note" x-text="t('avi.note')"></span>
+                </div>
         </div>
         <!-- VCF 9.1 — VPC Gateway Connectivity (P&P workbook, Deploy Management Domain) -->
         <div class="g4 mt12" x-show="is91()">
@@ -1010,6 +1023,10 @@
           <div class="field" x-show="managementDomain.vpcConnectivity==='distributed'"><label x-text="t('vpc.ips_label')"></label>
             <input class="input" type="number" min="1" x-model.number="managementDomain.vpcExternalIPs" />
           </div>
+          <div class="field" x-show="managementDomain.vpcConnectivity==='distributed'"><label x-text="t('vna.label')"></label>
+                  <input class="input" type="number" min="0" max="2" x-model.number="managementDomain.vnaNodeCount" />
+                  <span class="field-note" x-text="t('vna.note')"></span>
+                </div>
         </div>
         <div class="field-note mt4" x-show="is91()" x-text="managementDomain.vpcConnectivity==='distributed' ? t('vpc.note_distributed') : t('vpc.note_centralized')"></div>
       </div>
@@ -1071,8 +1088,19 @@
                   <input class="input" type="number" min="0" x-model.number="managementDomain.logMgmtExtraReplicas" />
                   <span class="field-note" x-text="t('ms.logs_replicas_note')"></span>
                 </div>
+                <div class="field" x-show="managementDomain.vcfOperationsForLogs.enabled"><label x-text="t('ms.logs_size')"></label>
+                  <select class="select" x-model="managementDomain.logMgmtReplicaSize">
+                    <option value="small">Small</option>
+                    <option value="medium">Medium</option>
+                    <option value="large">Large</option>
+                  </select>
+                </div>
                 <div style="display:flex;align-items:center">
                   <label class="check-row"><input type="checkbox" x-model="managementDomain.realtimeMetricsEnabled" /> <span x-text="t('ms.rtm_label')"></span></label>
+                </div>
+                <div class="field" x-show="managementDomain.realtimeMetricsEnabled"><label x-text="t('ms.rtm_workers')"></label>
+                  <input class="input" type="number" min="0" max="20" x-model.number="managementDomain.realtimeMetricsExtraWorkers" />
+                  <span class="field-note" x-text="t('ms.rtm_workers_note')"></span>
                 </div>
               </div>
               <template x-if="msPlan.vcfa.enabled">
@@ -1457,21 +1485,80 @@
                 </div>
                 <div class="field"><label x-text="t('wld.import.overlay')"></label>
                   <select class="select" x-model="workloadDomains[wi].importOverlay">
-                    <option value="no-tep" x-text="t('wld.import.ov.no-tep')"></option>
+                    <option value="no-tep" x-text="t(workloadDomains[wi].importVcVersion==='9.1' ? 'wld.import.ov.no-tep' : 'wld.import.ov.no-tep-vlan')"></option>
                     <option value="dedicated-tep" x-text="t('wld.import.ov.dedicated-tep')"></option>
                     <option value="mgmt-vmk" x-text="t('wld.import.ov.mgmt-vmk')" :disabled="is911Plus()"></option>
                   </select>
+                </div>
+                <div class="field"><label x-text="t('wld.import.esx_version')"></label>
+                  <select class="select" x-model="workloadDomains[wi].importEsxVersion">
+                    <option value="same" x-text="t('wld.import.esx.same')"></option>
+                    <option value="8.0u3">ESX 8.0 U3</option>
+                    <option value="9.0">ESX 9.0</option>
+                    <option value="9.1">ESX 9.1</option>
+                  </select>
+                </div>
+                <div class="field"><label x-text="t('wld.import.vc_network')"></label>
+                  <select class="select" x-model="workloadDomains[wi].importVcNetwork">
+                    <option value="same" x-text="t('wld.import.vcnet.same')"></option>
+                    <option value="separate" :disabled="!is912Plus()" x-text="t('wld.import.vcnet.separate')"></option>
+                  </select>
+                </div>
+                <div class="field" x-show="workloadDomains[wi].importNsx==='shared'"><label x-text="t('wld.import.shared_from')"></label>
+                  <select class="select" x-model="workloadDomains[wi].importSharedNsxFrom">
+                    <option value="mgmt" x-text="t('wld.import.shared.mgmt')"></option>
+                    <option value="wld" x-text="t('wld.import.shared.wld')"></option>
+                  </select>
+                </div>
+                <div class="field" x-show="workloadDomains[wi].importNsx==='shared'&&workloadDomains[wi].importSharedNsxFrom==='wld'"><label x-text="t('wld.import.shared_version')"></label>
+                  <select class="select" x-model="workloadDomains[wi].importSharedNsxVersion">
+                    <option value="4.2">NSX 4.2.x</option>
+                    <option value="9.0">NSX 9.0.x</option>
+                    <option value="9.1">NSX 9.1</option>
+                  </select>
+                </div>
+                <div class="field"><label x-text="t('wld.import.mgmt_vmk')"></label>
+                  <input class="input" type="number" min="1" max="8" x-model.number="workloadDomains[wi].importMgmtVmkPerHost" />
+                  <span class="field-note" x-text="t('wld.import.vmk_note')"></span>
+                </div>
+                <div class="field"><label x-text="t('wld.import.vmotion_vmk')"></label>
+                  <input class="input" type="number" min="1" max="8" x-model.number="workloadDomains[wi].importVmotionVmkPerHost" />
+                  <span class="field-note" x-text="t('wld.import.vmk_note')"></span>
+                </div>
+                <div class="field" style="justify-content:flex-end" x-show="workloadDomains[wi].topologyMode==='single-site'&&workloadDomains[wi].storageType.startsWith('vsan')">
+                  <label class="check-row"><input type="checkbox" x-model="workloadDomains[wi].importTwoNodeWitness" /> <span x-text="t('wld.import.two_node')"></span></label>
                 </div>
                 <div class="field" x-show="workloadDomains[wi].importNsx==='existing'" style="justify-content:flex-end">
                   <label class="check-row"><input type="checkbox" x-model="workloadDomains[wi].importEdgeSync" /> <span x-text="t('wld.import.edge_sync')"></span></label>
                 </div>
               </div>
-              <div class="nest-title mt12" x-text="t('wld.import.checklist')"></div>
-              <div class="g2">
-                <template x-for="c in importChecklistItems" :key="c.key">
-                  <label class="check-row"><input type="checkbox" :checked="!!workloadDomains[wi].importChecklist?.[c.key]" @change="workloadDomains[wi].importChecklist={...(workloadDomains[wi].importChecklist||{}),[c.key]:$event.target.checked}" /> <span x-text="t('wld.import.chk.'+c.key)"></span> <span class="field-note" x-text="'('+c.src+')'"></span></label>
-                </template>
+              <!-- TechDocs 9.1 "Supported Import Configurations", filtered on the target version (core/data.js IMPORT_CONFIGS) -->
+              <div class="flex-between mt12">
+                <div class="nest-title" style="margin-bottom:0" x-text="t('imp.title')"></div>
+                <span class="text-xs font-bold" x-text="t('imp.progress',importProgress(workloadDomains[wi]))"></span>
               </div>
+              <div class="field-note mb8" x-text="t('imp.intro',{v:project.vcfVersion})"></div>
+              <template x-for="cat in importCategories" :key="cat">
+                <div class="mb12">
+                  <div class="text-xs font-bold mb4" x-text="t('imp.cat.'+cat)"></div>
+                  <div class="g2">
+                    <template x-for="ok in [true,false]" :key="ok">
+                      <div class="imp-col" :class="ok?'ok':'ko'" x-show="importRows(workloadDomains[wi],cat,ok).length">
+                        <div class="imp-head" x-text="t(ok?'imp.supported':'imp.unsupported')"></div>
+                        <template x-for="c in importRows(workloadDomains[wi],cat,ok)" :key="c.key">
+                          <div class="imp-row">
+                            <span class="flex-1" x-text="importText(c)"></span>
+                            <template x-if="c.mode==='check'">
+                              <label class="check-row imp-check"><input type="checkbox" :data-imp="c.key" :checked="!!workloadDomains[wi].importChecklist?.[c.key]" @change="workloadDomains[wi].importChecklist={...(workloadDomains[wi].importChecklist||{}),[c.key]:$event.target.checked}" /> <span x-text="t(ok?'imp.verified_ok':'imp.verified_ko')"></span></label>
+                            </template>
+                            <span class="field-note" x-show="c.mode==='auto'" x-text="t('imp.auto')"></span>
+                          </div>
+                        </template>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </template>
             </div>
             <div class="g4 mb12">
               <div class="field" x-show="workloadDomains[wi].topologyMode==='single-site'||workloadDomains[wi].topologyMode==='partially-stretched'"><label>Host Count</label>
@@ -1513,7 +1600,7 @@
                 <div x-show="workloadDomains[wi].domainRole==='ai-workloads'" class="role-desc" x-text="t('wld.role.ai')"></div>
                 <div x-show="workloadDomains[wi].domainRole==='mixed'" class="role-desc" x-text="t('wld.role.mixed')"></div>
               </div>
-              <div class="field" x-show="workloadDomains[wi].deployMode!=='import'||workloadDomains[wi].importOverlay==='dedicated-tep'"><label>TEP Interfaces / Host</label>
+              <div class="field" x-show="hasHostTep(workloadDomains[wi])"><label>TEP Interfaces / Host</label>
                 <input class="input" type="number" min="1" x-model.number="workloadDomains[wi].tepInterfacesPerHost" />
               </div>
               <div class="field">
@@ -1534,6 +1621,7 @@
               <label class="check-row"><input type="checkbox" x-model="workloadDomains[wi].aviEnabled" /> AVI / NSX ALB</label>
               <label class="check-row"><input type="checkbox" x-model="workloadDomains[wi].vksEnabled" /> VKS Enabled</label>
               <label class="check-row"><input type="checkbox" x-model="workloadDomains[wi].sspEnabled" /> SSP / vDefend</label>
+              <label class="check-row"><input type="checkbox" x-model="workloadDomains[wi].hcxEnabled" /> <span x-text="t('hcx.label')"></span></label>
             </div>
 
             <!-- NSX sub-options -->
@@ -1547,11 +1635,30 @@
                     <option value="clustered">Clustered (3 + VIP)</option>
                   </select>
                 </div>
-                <div class="field" style="gap:8px">
+                <div class="field" x-show="workloadDomains[wi].deployMode!=='import'&&is91()"><label x-text="t('wld.vpc_mode')"></label>
+                  <select class="select" x-model="workloadDomains[wi].vpcMode">
+                    <option value="full-stack" x-text="t('wld.vpc_mode.full')"></option>
+                    <option value="vlan-backed" :disabled="!is911Plus()" x-text="t('wld.vpc_mode.vlan')"></option>
+                  </select>
+                </div>
+                <div class="field" x-show="workloadDomains[wi].deployMode!=='import'&&is91()&&workloadDomains[wi].vpcMode!=='vlan-backed'"><label x-text="t('vpc.label')"></label>
+                  <select class="select" x-model="workloadDomains[wi].vpcConnectivity">
+                    <option value="centralized" x-text="t('vpc.centralized')"></option>
+                    <option value="distributed" x-text="t('vpc.distributed')"></option>
+                  </select>
+                </div>
+                <div class="field" x-show="hasVpcExternal(workloadDomains[wi])"><label x-text="t('vpc.ips_label')"></label>
+                  <input class="input" type="number" min="1" max="4000" x-model.number="workloadDomains[wi].vpcExternalIPs" />
+                </div>
+                <div class="field" x-show="hasVpcExternal(workloadDomains[wi])"><label x-text="t('vna.label')"></label>
+                  <input class="input" type="number" min="0" max="2" x-model.number="workloadDomains[wi].vnaNodeCount" />
+                  <span class="field-note" x-text="t('vna.note')"></span>
+                </div>
+                <div class="field" style="gap:8px" x-show="!isVlanBacked(workloadDomains[wi])">
                   <label class="check-row"><input type="checkbox" x-model="workloadDomains[wi].edgeRequired" /> NSX Edge Required</label>
                   <label class="check-row" x-show="workloadDomains[wi].edgeRequired"><input type="checkbox" x-model="workloadDomains[wi].sharedEdgeUplinks" /> Shared Edge Uplinks</label>
                 </div>
-                <div class="field" x-show="workloadDomains[wi].edgeRequired"><label>Edge Node Count</label>
+                <div class="field" x-show="workloadDomains[wi].edgeRequired&&!isVlanBacked(workloadDomains[wi])"><label>Edge Node Count</label>
                   <input class="input" type="number" min="1" x-model.number="workloadDomains[wi].edgeNodeCount" />
                 </div>
               </div>
@@ -2231,6 +2338,11 @@
             </tr></thead>
             <tbody>
               <tr style="border-bottom:1px solid var(--gray-border);">
+                <td style="padding:8px 10px;"><span style="font-family:monospace;font-weight:700;color:var(--blue-accent);">v1.34.0</span></td>
+                <td style="padding:8px 10px;color:var(--text-muted);">Dec 2026</td>
+                <td style="padding:8px 10px;color:var(--text-muted);" x-html="t('ver.1340')"></td>
+              </tr>
+              <tr style="border-bottom:1px solid var(--gray-border);">
                 <td style="padding:8px 10px;"><span style="font-family:monospace;font-weight:700;color:var(--blue-accent);">v1.33.0</span></td>
                 <td style="padding:8px 10px;color:var(--text-muted);">Dec 2026</td>
                 <td style="padding:8px 10px;color:var(--text-muted);" x-html="t('ver.1330')"></td>
@@ -2493,7 +2605,7 @@
      ENGINES + APP LOGIC
      ═══════════════════════════════════════════════════════════════ -->
 <script type="module">
-import * as Core from './core/index.js?v=1.33.0';
+import * as Core from './core/index.js?v=1.34.0';
 
 document.addEventListener('alpine:init', () => {
   Alpine.data('vcfApp', () => vcfApp());
@@ -2536,7 +2648,7 @@ function vcfApp(){
     },
 
     // App state
-    appVersion:'1.33.0',
+    appVersion:'1.34.0',
     activeTab:'overview',
     get tabs() {
       return [
@@ -2561,6 +2673,11 @@ function vcfApp(){
     is91(){ return this.project.vcfVersion !== '9.0'; },
     // 9.1.1+ (9.1.1, 9.1.2…): no "overlay on ESX management vmk" option for an imported vCenter.
     is911Plus(){ return Core.isVcf911Plus(this.project.vcfVersion); },
+    is912Plus(){ return Core.isVcf912Plus(this.project.vcfVersion); },
+    vcfVersions:Core.VCF_VERSIONS, latestVcfVersion:Core.LATEST_VCF_VERSION,
+    isVlanBacked(w){ return Core.isVlanBackedWld(w); },
+    hasVpcExternal(w){ return Core.wldHasVpcExternal(w,this.project.vcfVersion); },
+    hasHostTep(w){ return Core.wldHasHostTep({...w,nsxEnabled:true}); },
 
     project:JSON.parse(JSON.stringify(Core.DEFAULT_PROJECT)),
     managementDomain:JSON.parse(JSON.stringify(Core.DEFAULT_MGMT)),
@@ -2589,7 +2706,7 @@ function vcfApp(){
       return this.componentData.components.map(c=>this.componentRow(c.id,'Management Domain')).filter(Boolean);
     },
     wldComponentRows(domainName){
-      return ['vcenter','nsx-manager','nsx-edge','esxi-host','avi-se','vks-supervisor','ssp']
+      return ['vcenter','nsx-manager','nsx-edge','esxi-host','avi-se','vks-supervisor','ssp','vna','hcx-manager']
         .map(id=>this.componentRow(id,domainName)).filter(Boolean);
     },
     selectComponent(id,domain){
@@ -2689,8 +2806,8 @@ function vcfApp(){
       const wVlans=this.workloadDomains.flatMap(w=>Core.buildWorkloadVLANs(w,this.project,tFn));
       this.vlans=[...mVlans,...wVlans].map(v=>({...v,...(this.vlanEditFor(vlanEdits,v.domain,v.vlanName)||{})}));
 
-      const mApps=Core.buildManagementAppliances(this.managementDomain,this.project,tFn);
-      const wApps=this.workloadDomains.flatMap(w=>Core.buildWorkloadAppliances(w,tFn));
+      const mApps=Core.buildManagementAppliances(this.managementDomain,this.project,tFn,this.workloadDomains);
+      const wApps=this.workloadDomains.flatMap(w=>Core.buildWorkloadAppliances(w,tFn,this.project));
       this.appliances=[...mApps,...wApps].map(a=>({...a,...(appEdits[a.applianceName]||{})}));
 
       const mVips=Core.buildManagementVIPs(this.managementDomain,this.project);
@@ -2734,12 +2851,18 @@ function vcfApp(){
       try{ s=JSON.parse(localStorage.getItem(this.AUTOSAVE_KEY)||'null'); }catch{}
       if(!s||!s.managementDomain)return false;
       try{
+        // A blank project restarts on the latest VCF version; a filled one keeps its version, and the banner offers the
+        // switch. An imported JSON (loadState) always keeps its version.
+        const blank=Core.isBlankState(s);
+        if(blank)s={...s,project:{...s.project,vcfVersion:Core.LATEST_VCF_VERSION},workloadDomains:[Core.defaultWorkloadDomain(1)]};
         this.loadState(s);
-        // Only announce a restore when the saved project actually holds user input (not a blank default project).
-        const rows=[...(s.vlans||[]),...(s.appliances||[]),...(s.vips||[]),...(s.hosts||[])];
-        this.restoredBanner=!!(s.project?.projectName||s.project?.customerName||rows.some(r=>r.vlanId||r.cidr||r.ipAddress||r.fqdn));
+        this.restoredBanner=!blank;
         return true;
       }catch{ return false; }
+    },
+    upgradeVcfVersion(){
+      this.project.vcfVersion=Core.LATEST_VCF_VERSION;
+      this.showToast(this.t('autosave.upgraded',{latest:Core.LATEST_VCF_VERSION}));
     },
     newProject(){
       if(!this.confirmNew){ this.confirmNew=true; setTimeout(()=>this.confirmNew=false,4000); return; }
@@ -2822,8 +2945,8 @@ function vcfApp(){
         choice('hostMgmt'),choice('vmotion'),
         ...(vsan?[choice('vsan')]:[]),
         ...(d.storageType==='nfs'?[fixed('nfs',this.t('az.net.nfs'),9000)]:[]),
-        ...(isMgmt||d.nsxEnabled?[choice('hostTep')]:[]),
-        ...((isMgmt?d.nsxEdgeDeployed:(d.nsxEnabled&&d.edgeRequired))?[fixed('edge',this.t('az.net.edge'),'9000 / 1500')]:[]),
+        ...(isMgmt||Core.wldHasHostTep(d)?[choice('hostTep')]:[]),
+        ...((isMgmt?d.nsxEdgeDeployed:Core.wldHasEdge(d))?[fixed('edge',this.t('az.net.edge'),'9000 / 1500')]:[]),
       ];
     },
 
@@ -2866,7 +2989,7 @@ function vcfApp(){
     syncMsVlanRange(){ return Core.syncMgmtServicesVlanRange(this.vlans,this.appliances,this.msPlan); },
     msVlanTarget(v){
       const row=Core.mgmtServicesVlanRow(this.vlans,this.appliances);
-      return row&&row.id===v.id?Core.mgmtServicesVlanRange(this.msPlan,v.requiredIPs):null;
+      return row&&row.id===v.id?Core.mgmtServicesVlanRange(this.msPlan,v.requiredIPs,Core.vcfaOnMgmtServicesVlan(this.vlans,this.appliances)):null;
     },
     msVlanSynced(v){ const r=this.msVlanTarget(v); return !!r&&v.rangeStart===r.start&&v.rangeEnd===r.end; },
     applyMsVlanRange(v){ const r=this.msVlanTarget(v); if(r){v.rangeStart=r.start;v.rangeEnd=r.end;v.rangeAuto={...r};} },
@@ -2948,7 +3071,14 @@ function vcfApp(){
       window.open(url,'_blank','noopener');
     },
 
-    importChecklistItems:Core.IMPORT_CHECKLIST,
+    // Imported WLD: Broadcom's "Supported Import Configurations" table for the target version.
+    importCategories:Core.IMPORT_CATEGORIES,
+    importRows(w,cat,ok){ return Core.importConfigsFor(w,this.project.vcfVersion).filter(c=>c.cat===cat&&c.ok===ok); },
+    importText(c){ return this.t(Core.importTextKey('imp',c.key,this.project.vcfVersion)); },
+    importProgress(w){
+      const l=Core.importConfigsFor(w,this.project.vcfVersion).filter(c=>c.mode==='check');
+      return {done:l.filter(c=>w.importChecklist?.[c.key]).length,total:l.length};
+    },
     // v1.32.0: Deploy ⇄ Import. An imported vCenter is always NSX-prepared; the NSX Management Cluster is Broadcom's
     // recommended (and workbook default) size, and the only one for vCenter 8.x.
     setDeployMode(wi,mode){
